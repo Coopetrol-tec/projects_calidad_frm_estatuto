@@ -8,7 +8,9 @@ instance/*.db
 .env.production.bak*
 certs/
 .env.qa
+.env.empleados
 backups/
+backup/
 .qa_version_actual
 .qa_version_anterior
 .version_*

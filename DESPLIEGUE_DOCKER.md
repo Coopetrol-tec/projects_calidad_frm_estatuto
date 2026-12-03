@@ -201,6 +201,30 @@ El script `deploy\actualizar.ps1` despliega también un entorno de QA, separado 
 `.env.qa` se crea a partir de `.env.production.windows.example`, con su **propia** `SECRET_KEY`
 y, si usa PostgreSQL, una base distinta a la de producción. El script no toca Tomcat en QA.
 
+### Instancia de empleados
+
+La misma aplicación se publica por segunda vez para empleados, con datos completamente separados
+de los de asociados: `https://sistemas.coopetrol.coop:8546/estatutos-empleados/` (panel en
+`/estatutos-empleados/admin`, donde se carga la base filtrada de empleados).
+
+| | Asociados | Empleados |
+|---|---|---|
+| Comando | `deploy\actualizar.ps1` | `deploy\actualizar.ps1 -Entorno empleados` |
+| Contenedor | `estatutos` | `estatutos-empleados` |
+| Puerto local | 8547 | 8549 |
+| Variables | `.env.production` | `.env.empleados` |
+| Base PostgreSQL | `formulario_estatuto` (`estatuto_app`) | `formulario_estatuto_empleados` (`estatuto_emp_app`) |
+| Volúmenes | `estatuto_*` | `estatuto_emp_*` |
+| Proxy de Tomcat | `deploy\tomcat\estatutos.war` | `deploy\tomcat\estatutos-empleados.war` |
+
+`.env.empleados` tiene su propia `SECRET_KEY` y `ADMIN_PASSWORD_HASH`, `URL_PREFIX` y
+`APPLICATION_ROOT` en `/estatutos-empleados` y **`SESSION_COOKIE_NAME` distinto** (ambas
+instancias comparten dominio; con el mismo nombre las sesiones se pisarían). El usuario
+`estatuto_emp_app` solo tiene acceso a su base (regla propia en `pg_hba.conf`).
+
+El CI despliega las dos instancias al publicar en `main` (la de empleados solo si el servidor tiene
+`.env.empleados`). En un despliegue manual hay que ejecutar el script para cada una.
+
 ### Versiones y reversión (QA en Linux)
 
 Cada versión es un tag de git (`v1.1.0`) y su número está en el archivo `VERSION`.
