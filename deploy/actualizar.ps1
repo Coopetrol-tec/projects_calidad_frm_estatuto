@@ -5,14 +5,16 @@
 #   Volver a la anterior:  powershell -ExecutionPolicy Bypass -File deploy\actualizar.ps1 -Revertir
 #   Volver a una versión:  powershell -ExecutionPolicy Bypass -File deploy\actualizar.ps1 -Revertir -A 1.0.0
 #   QA (Windows):          agregue -Entorno qa a cualquiera de los anteriores
+#   Empleados:             agregue -Entorno empleados (instancia aparte en /estatutos-empleados)
 #
-# Cada versión queda como imagen coopetrol/estatutos:windows-<version> (o qa-win-<version>), así
-# volver atrás no exige reconstruir. Antes de reemplazar el contenedor se respalda la base.
+# Cada versión queda como imagen coopetrol/estatutos:windows-<version> (o qa-win-<version>,
+# empleados-<version>), así volver atrás no exige reconstruir. Antes de reemplazar el
+# contenedor se respalda la base.
 #
-# El archivo de variables (.env.production / .env.qa) NO viene del repositorio: vive solo
-# en el servidor y este script nunca lo modifica. No lo copie desde el equipo local.
+# El archivo de variables (.env.production / .env.qa / .env.empleados) NO viene del repositorio:
+# vive solo en el servidor y este script nunca lo modifica. No lo copie desde el equipo local.
 param(
-    [ValidateSet("produccion", "qa")]
+    [ValidateSet("produccion", "qa", "empleados")]
     [string]$Entorno = "produccion",
     # Carpeta webapps de Tomcat. Vacío = no tocar Tomcat.
     [string]$Tomcat = "C:\prod\tomcat9java8\apache-tomcat-9.0.85\webapps",
@@ -29,12 +31,19 @@ $ErrorActionPreference = "Stop"
 Set-Location (Split-Path $PSScriptRoot -Parent)
 
 $Repo = "coopetrol/estatutos"
+# $War: proxy de Tomcat que publica el entorno (vacío = no se publica en Tomcat).
 if ($Entorno -eq "qa") {
     $Imagen = "${Repo}:qa"; $Anterior = "${Repo}:qa-anterior"; $Prefijo = "qa-win"
-    $Contenedor = "estatutos-qa"; $Puerto = 8548; $EnvFile = ".env.qa"; $Vol = "estatuto_qa"
+    $Contenedor = "estatutos-qa"; $Puerto = 8548; $EnvFile = ".env.qa"; $Vol = "estatuto_qa"; $War = ""
+} elseif ($Entorno -eq "empleados") {
+    # Misma aplicación con base, volúmenes y configuración propios (base filtrada de empleados).
+    $Imagen = "${Repo}:empleados"; $Anterior = "${Repo}:empleados-anterior"; $Prefijo = "empleados"
+    $Contenedor = "estatutos-empleados"; $Puerto = 8549; $EnvFile = ".env.empleados"; $Vol = "estatuto_emp"
+    $War = "estatutos-empleados.war"
 } else {
     $Imagen = "${Repo}:windows"; $Anterior = "${Repo}:anterior"; $Prefijo = "windows"
     $Contenedor = "estatutos"; $Puerto = 8547; $EnvFile = ".env.production"; $Vol = "estatuto"
+    $War = "estatutos.war"
 }
 $ActualFile = ".version_${Entorno}_actual"
 $AnteriorFile = ".version_${Entorno}_anterior"
@@ -72,7 +81,7 @@ function Responde {
     for ($i = 0; $i -lt 30; $i++) {
         Start-Sleep -Seconds 3
         try {
-            $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 "http://localhost:${Puerto}/estatutos/"
+            $r = Invoke-WebRequest -UseBasicParsing -TimeoutSec 5 "http://localhost:${Puerto}${Ruta}/"
             if ($r.StatusCode -eq 200) { return $true }
         } catch { }
     }
@@ -81,6 +90,9 @@ function Responde {
 
 if (-not (Test-Path $EnvFile)) { Fallar "No existe $EnvFile en el servidor." }
 $envTxt = Get-Content $EnvFile
+# Ruta pública de la aplicación (URL_PREFIX del .env; si no está, la de la imagen: /estatutos).
+$Ruta = (Valor "URL_PREFIX").TrimEnd("/")
+if (-not $Ruta) { $Ruta = "/estatutos" }
 
 # ---------------------------------------------------------------------------
 # Reversión: vuelve a una imagen ya construida, sin tocar código ni base de datos.
@@ -101,7 +113,7 @@ if ($Revertir) {
     docker tag $destino $Imagen | Out-Null
     if ($actual -and $actual -ne $destinoVer) { Set-Content $AnteriorFile $actual }
     Set-Content $ActualFile $destinoVer
-    Write-Host "Versión $destinoVer en ejecución ($Entorno): http://localhost:${Puerto}/estatutos/" -ForegroundColor Green
+    Write-Host "Versión $destinoVer en ejecución ($Entorno): http://localhost:${Puerto}${Ruta}/" -ForegroundColor Green
     exit 0
 }
 
@@ -166,10 +178,16 @@ if ($LASTEXITCODE -ne 0) {
 # 5. Respaldar la base antes de reemplazar el contenedor
 $fecha = Get-Date -Format "yyyyMMdd_HHmmss"
 if ($usaPostgres) {
-    if (Get-Command pg_dump -ErrorAction SilentlyContinue) {
+    # pg_dump del PATH o, si no está, el de la instalación de PostgreSQL más reciente del servidor.
+    $pgDump = (Get-Command pg_dump -ErrorAction SilentlyContinue).Source
+    if (-not $pgDump) {
+        $pgDump = Get-ChildItem "C:\Program Files\PostgreSQL\*\bin\pg_dump.exe" -ErrorAction SilentlyContinue |
+            Sort-Object { [int]$_.Directory.Parent.Name } -Descending | Select-Object -First 1 -ExpandProperty FullName
+    }
+    if ($pgDump) {
         New-Item -ItemType Directory -Force backups | Out-Null
         $respaldo = "backups\${Entorno}_${fecha}_antes_de_$ver.sql"
-        pg_dump --clean --if-exists --dbname=$dbUrl -f $respaldo
+        & $pgDump --clean --if-exists --dbname=$dbUrl -f $respaldo
         if ($LASTEXITCODE -ne 0) { docker tag $Anterior $Imagen | Out-Null; Fallar "pg_dump falló; no se despliega." }
         Info "Respaldo de la base: $respaldo"
     } else {
@@ -224,16 +242,16 @@ if ($previa -ne "anterior" -and (ImagenExiste $Anterior) -and -not (ImagenExiste
     docker tag $Anterior "${Repo}:${Prefijo}-$previa" | Out-Null
 }
 
-# 9. Actualizar el proxy de Tomcat solo si cambió (solo producción)
-if ($Entorno -eq "produccion" -and $Tomcat) {
-    $war = "deploy\tomcat\estatutos.war"
-    $destino = Join-Path $Tomcat "estatutos.war"
-    if ((Test-Path $war) -and (-not (Test-Path $destino) -or
-        (Get-FileHash $war).Hash -ne (Get-FileHash $destino).Hash)) {
-        Copy-Item $war $destino -Force
-        Write-Host "estatutos.war actualizado en Tomcat."
+# 9. Actualizar el proxy de Tomcat solo si cambió (producción y empleados; QA no usa Tomcat)
+if ($War -and $Tomcat) {
+    $origen = "deploy\tomcat\$War"
+    $destino = Join-Path $Tomcat $War
+    if ((Test-Path $origen) -and (-not (Test-Path $destino) -or
+        (Get-FileHash $origen).Hash -ne (Get-FileHash $destino).Hash)) {
+        Copy-Item $origen $destino -Force
+        Write-Host "$War actualizado en Tomcat."
     }
 }
 
-Write-Host "Versión $ver desplegada ($Entorno): http://localhost:${Puerto}/estatutos/" -ForegroundColor Green
-Write-Host "Si algo falla: powershell -ExecutionPolicy Bypass -File deploy\actualizar.ps1$(if ($Entorno -eq 'qa') { ' -Entorno qa' }) -Revertir   (vuelve a $previa)"
+Write-Host "Versión $ver desplegada ($Entorno): http://localhost:${Puerto}${Ruta}/" -ForegroundColor Green
+Write-Host "Si algo falla: powershell -ExecutionPolicy Bypass -File deploy\actualizar.ps1$(if ($Entorno -ne 'produccion') { " -Entorno $Entorno" }) -Revertir   (vuelve a $previa)"

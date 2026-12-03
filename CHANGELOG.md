@@ -4,6 +4,19 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 `coopetrol/estatutos:X.Y.Z`. Para volver a una versión anterior ver
 "Versiones y reversión" en `DESPLIEGUE_DOCKER.md`.
 
+## 1.2.0 — 2026-12-03
+
+- Instancia de empleados: la misma aplicación publicada en `/estatutos-empleados` con base,
+  volúmenes y configuración propios (`deploy\actualizar.ps1 -Entorno empleados`, contenedor
+  `estatutos-empleados` en el puerto 8549, proxy `deploy/tomcat/estatutos-empleados.war`).
+  Ver "Instancia de empleados" en `DESPLIEGUE_DOCKER.md`.
+- El CI de producción también actualiza la instancia de empleados si el servidor tiene `.env.empleados`.
+- `actualizar.ps1` comprueba la ruta de cada entorno (`URL_PREFIX`) y encuentra `pg_dump` en la
+  instalación de PostgreSQL aunque no esté en el PATH (antes el despliegue `-NoInteractivo` se
+  detenía sin respaldo).
+- El healthcheck de `Dockerfile.windows` usa `URL_PREFIX` en lugar de `/estatutos` fijo.
+- `.gitignore`/`.dockerignore`: excluyen `.env.empleados` y la carpeta `backup/`.
+
 ## 1.1.2 — 2026-11-11
 
 - Flujo de ramas `main` (producción) y `develop` (QA) con CI/CD en GitHub Actions

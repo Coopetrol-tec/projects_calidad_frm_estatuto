@@ -138,6 +138,18 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File deploy\actualizar.ps1 -Version $env:GITHUB_SHA -NoInteractivo
           exit $LASTEXITCODE
 
+      # Instancia de empleados (/estatutos-empleados): misma versión, base y .env propios.
+      # Solo se despliega en el servidor que tenga .env.empleados.
+      - name: Desplegar instancia de empleados
+        shell: powershell
+        env:
+          APP_DIR: ${{ vars.PROD_APP_DIR }}
+        run: |
+          Set-Location $env:APP_DIR
+          if (-not (Test-Path .env.empleados)) { Write-Host "Sin .env.empleados: no hay instancia de empleados en este servidor."; exit 0 }
+          powershell -NoProfile -ExecutionPolicy Bypass -File deploy\actualizar.ps1 -Entorno empleados -Version $env:GITHUB_SHA -NoInteractivo
+          exit $LASTEXITCODE
+
   publicar-version:
     name: Publicar tag de versión
     needs: desplegar-produccion
