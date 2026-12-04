@@ -12,6 +12,8 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 - "Salir" con la sesión ya vencida (30 minutos) o cerrada en otra pestaña ya no muestra "token de
   seguridad no válido": cierra la sesión y vuelve al inicio (o al login del panel). Los demás
   formularios siguen exigiendo el token.
+- `actualizar.ps1`: leer una variable ausente del `.env` (p. ej. `URL_PREFIX` en `.env.production`)
+  detenía el despliegue de producción desde la 1.2.0; ahora devuelve vacío y se usa `/estatutos`.
 
 ## 1.2.0 — 2026-12-03
 

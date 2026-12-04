@@ -58,7 +58,9 @@ function Fallar($msg) { Write-Host "ERROR: $msg" -ForegroundColor Red; exit 1 }
 function Aviso($msg) { Write-Host "AVISO: $msg" -ForegroundColor Yellow }
 function Info($msg) { Write-Host "==> $msg" -ForegroundColor Cyan }
 function Valor($nombre) {
-    (($envTxt | Where-Object { $_ -match "^$nombre=" }) -replace "^$nombre=", "").Trim()
+    # Cadena vacía si la variable no está en el archivo (p. ej. URL_PREFIX en .env.production).
+    $linea = $envTxt | Where-Object { $_ -match "^$nombre=" } | Select-Object -First 1
+    if ($linea) { ($linea -replace "^$nombre=", "").Trim() } else { "" }
 }
 function Leer($archivo) { if (Test-Path $archivo) { (Get-Content $archivo -Raw).Trim() } else { "" } }
 function ImagenExiste($img) {
