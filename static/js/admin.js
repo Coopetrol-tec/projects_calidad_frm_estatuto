@@ -4,14 +4,16 @@
   const goButtons = Array.from(document.querySelectorAll('[data-admin-go]'));
   const title = document.getElementById('adminPageTitle');
   const subtitle = document.getElementById('adminPageSubtitle');
+  // "asociados" o "empleados", según la instancia (AUDIENCIA en el servidor).
+  const personas = title.dataset.personas || 'asociados';
 
   const meta = {
     resumen: ['Resumen', 'Estado general del proceso de participación estatutaria.'],
-    asociados: ['Base de asociados', 'Gestione las cédulas habilitadas para ingresar al formulario.'],
+    asociados: [`Base de ${personas}`, 'Gestione las cédulas habilitadas para ingresar al formulario.'],
     estatuto: ['Estatuto', 'Actualice el documento y sus zonas interactivas.'],
     restricciones: ['Textos no editables', 'Seleccione visualmente qué apartados del Estatuto no podrán recibir recomendaciones.'],
     configuracion: ['Configuración', 'Administre los enlaces y textos institucionales.'],
-    propuestas: ['Propuestas', 'Consulte los registros recibidos de los asociados.']
+    propuestas: ['Propuestas', `Consulte los registros recibidos de los ${personas}.`]
   };
 
   function openSection(section) {

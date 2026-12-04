@@ -218,8 +218,9 @@ de los de asociados: `https://sistemas.coopetrol.coop:8546/estatutos-empleados/`
 | Proxy de Tomcat | `deploy\tomcat\estatutos.war` | `deploy\tomcat\estatutos-empleados.war` |
 
 `.env.empleados` tiene su propia `SECRET_KEY` y `ADMIN_PASSWORD_HASH`, `URL_PREFIX` y
-`APPLICATION_ROOT` en `/estatutos-empleados` y **`SESSION_COOKIE_NAME` distinto** (ambas
-instancias comparten dominio; con el mismo nombre las sesiones se pisarían). El usuario
+`APPLICATION_ROOT` en `/estatutos-empleados`, **`SESSION_COOKIE_NAME` distinto** (ambas
+instancias comparten dominio; con el mismo nombre las sesiones se pisarían) y `AUDIENCIA=empleados`,
+que cambia los textos "asociado" por "empleado" (sin la variable se usa `asociados`). El usuario
 `estatuto_emp_app` solo tiene acceso a su base (regla propia en `pg_hba.conf`).
 
 El CI despliega las dos instancias al publicar en `main` (la de empleados solo si el servidor tiene

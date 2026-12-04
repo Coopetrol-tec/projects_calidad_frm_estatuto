@@ -109,6 +109,19 @@ app.config.update(
 if IS_PRODUCTION and not app.config["ADMIN_PASSWORD_HASH"]:
     raise RuntimeError("ADMIN_PASSWORD_HASH no está definida: el panel administrativo quedaría sin protección.")
 
+# Público de la instancia: la misma aplicación se publica para asociados (por defecto) y para
+# empleados (AUDIENCIA=empleados en .env.empleados). Solo cambia cómo se nombra a quien participa.
+TEXTOS_AUDIENCIA = {
+    "asociados": {"persona": "asociado", "Persona": "Asociado", "PERSONA": "ASOCIADO",
+                  "personas": "asociados", "Personas": "Asociados"},
+    "empleados": {"persona": "empleado", "Persona": "Empleado", "PERSONA": "EMPLEADO",
+                  "personas": "empleados", "Personas": "Empleados"},
+}
+AUDIENCIA = (os.getenv("AUDIENCIA") or "asociados").strip().lower()
+if AUDIENCIA not in TEXTOS_AUDIENCIA:
+    raise RuntimeError(f"AUDIENCIA debe ser 'asociados' o 'empleados' (valor recibido: {AUDIENCIA!r}).")
+TEXTOS = TEXTOS_AUDIENCIA[AUDIENCIA]
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 audit_log = logging.getLogger("estatutos.auditoria")
 
@@ -300,6 +313,13 @@ def csrf_protect():
         expected = session.get("_csrf_token")
         received = request.form.get("_csrf_token")
         if not expected or not received or not secrets.compare_digest(expected, received):
+            # "Salir" con la sesión ya vencida (30 min) o cerrada en otra pestaña: el token ya no
+            # existe, pero el resultado pedido (quedar sin sesión) se cumple igual. Cerrar sesión
+            # sin token no expone nada, así que se completa en lugar de mostrar un error.
+            if request.endpoint in ("member_logout", "admin_logout"):
+                session.clear()
+                flash("Su sesión ya había finalizado.", "success")
+                return redirect(url_for("admin_login" if request.endpoint == "admin_logout" else "index"))
             return "Solicitud inválida: token de seguridad no válido.", 400
 
 
@@ -347,6 +367,7 @@ def inject_globals():
         "settings": get_settings(),
         "app_name": app.config["APP_NAME"],
         "app_version": APP_VERSION,
+        "t": TEXTOS,
     }
 
 
@@ -422,7 +443,7 @@ def admin_guard():
 
 def member_guard():
     if not session.get("member_cedula"):
-        flash("Primero valide su condición de asociado.", "warning")
+        flash(f"Primero valide su condición de {TEXTOS['persona']}.", "warning")
         return redirect(url_for("index"))
     return None
 
@@ -1267,7 +1288,7 @@ def admin_load_associates():
     uploaded = request.files.get("base_asociados")
     mode = request.form.get("modo") or "reemplazar"
     if not uploaded or not uploaded.filename:
-        flash("Seleccione el archivo de asociados.", "error")
+        flash(f"Seleccione el archivo de {TEXTOS['personas']}.", "error")
         return redirect(url_for("admin_dashboard", section="asociados"))
 
     filename = secure_filename(uploaded.filename).lower()
@@ -1343,7 +1364,7 @@ def admin_load_associates():
         mode, len(values), ignored, with_email, invalid_email, client_ip(),
     )
     flash(
-        f"Base actualizada: {len(values)} asociados válidos. Filas omitidas: {ignored}. "
+        f"Base actualizada: {len(values)} {TEXTOS['personas']} válidos. Filas omitidas: {ignored}. "
         f"Con correo electrónico: {with_email}. Correos con formato inválido (no cargados): {invalid_email}. "
         "La carga se realizó de forma masiva.",
         "success",

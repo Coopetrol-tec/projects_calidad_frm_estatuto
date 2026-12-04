@@ -225,3 +225,37 @@ def test_mensaje_singular_y_escapado():
     assert "su propuesta fue registrada exitosamente" in texto
     assert "<script>" not in html and "&lt;script&gt;" in html
     assert "Comisión de reforma de estatutos" in texto
+
+
+# --- Salir con la sesión vencida ----------------------------------------------
+
+@pytest.mark.parametrize("ruta, destino", [("/salir", "/"), ("/admin/salir", "/admin")])
+def test_salir_con_sesion_vencida_no_muestra_error_de_token(app, ruta, destino):
+    # Página abierta con un token viejo, pero la sesión ya no existe (vencida o cerrada en otra pestaña).
+    c = app.app.test_client()
+    r = c.post(ruta, data={"_csrf_token": "token-de-una-sesion-que-ya-no-existe"})
+    assert r.status_code == 302 and r.headers["Location"].endswith(destino)
+    assert "ya había finalizado" in c.get(destino).get_data(as_text=True)
+
+
+def test_otros_formularios_sin_token_valido_siguen_rechazados(app):
+    c = app.app.test_client()
+    assert c.post("/validar", data={"_csrf_token": "x", "cedula": "111"}).status_code == 400
+    assert c.post("/admin", data={"_csrf_token": "x", "password": "x"}).status_code == 400
+
+
+# --- Textos según la instancia (AUDIENCIA) -------------------------------------
+
+def test_textos_por_defecto_dicen_asociado(app):
+    html = app.app.test_client().get("/").get_data(as_text=True)
+    assert "Valide su condición de asociado" in html and "empleado" not in html
+
+
+def test_instancia_de_empleados_dice_empleado(app, admin, monkeypatch):
+    monkeypatch.setattr(app, "TEXTOS", app.TEXTOS_AUDIENCIA["empleados"])
+    html = app.app.test_client().get("/").get_data(as_text=True)
+    assert "Valide su condición de empleado" in html and "presentadas por los empleados" in html
+    assert "asociado" not in html.lower()
+    panel = admin.get("/admin/dashboard").get_data(as_text=True)
+    assert "Base de empleados" in panel and 'data-personas="empleados"' in panel
+    assert "Base de asociados" not in panel
