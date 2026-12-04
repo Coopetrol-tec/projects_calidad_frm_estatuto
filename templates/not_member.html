@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Validación de asociado · COOPETROL{% endblock %}
+{% block title %}Validación de {{ t.persona }} · COOPETROL{% endblock %}
 {% block content %}
 <section class="center-page">
   <article class="light-card status-card">
@@ -7,7 +7,7 @@
     <span class="card-kicker">VALIDACIÓN</span>
     <h1>No fue posible validar sus datos</h1>
     <p>Verifique el número de documento y la fecha de expedición e intente nuevamente.</p>
-    <p>Si aún no es asociado de COOPETROL, puede solicitar su admisión en línea.</p>
+    <p>Si aún no es {{ t.persona }} de COOPETROL, puede solicitar su admisión en línea.</p>
     <div class="button-row button-row--center">
       <a class="btn btn--primary" href="{{ url_for('index') }}">Intentar nuevamente</a>
       <a class="btn btn--secondary" href="{{ settings.admission_url }}" target="_blank" rel="noopener noreferrer">Ir a admisión en línea</a>

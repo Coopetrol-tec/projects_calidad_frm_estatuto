@@ -4,6 +4,15 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 `coopetrol/estatutos:X.Y.Z`. Para volver a una versión anterior ver
 "Versiones y reversión" en `DESPLIEGUE_DOCKER.md`.
 
+## 1.2.1 — 2026-12-04
+
+- Variable `AUDIENCIA` (`asociados` por defecto, `empleados` en `.env.empleados`): en la instancia de
+  empleados los textos visibles dicen "empleado" en lugar de "asociado" (inicio, formulario, página
+  de no encontrado, mensajes y panel administrativo). La instancia de asociados no cambia.
+- "Salir" con la sesión ya vencida (30 minutos) o cerrada en otra pestaña ya no muestra "token de
+  seguridad no válido": cierra la sesión y vuelve al inicio (o al login del panel). Los demás
+  formularios siguen exigiendo el token.
+
 ## 1.2.0 — 2026-12-03
 
 - Instancia de empleados: la misma aplicación publicada en `/estatutos-empleados` con base,

@@ -16,7 +16,7 @@
         <span class="admin-menu__icon">⌂</span><span>Resumen</span>
       </button>
       <button class="admin-menu__item" type="button" data-admin-target="asociados">
-        <span class="admin-menu__icon">◎</span><span>Base de asociados</span>
+        <span class="admin-menu__icon">◎</span><span>Base de {{ t.personas }}</span>
       </button>
       <button class="admin-menu__item" type="button" data-admin-target="estatuto">
         <span class="admin-menu__icon">▤</span><span>Estatuto</span>
@@ -52,7 +52,7 @@
     <header class="admin-topbar">
       <div>
         <span class="card-kicker">PANEL DE CONTROL</span>
-        <h1 id="adminPageTitle">Resumen</h1>
+        <h1 id="adminPageTitle" data-personas="{{ t.personas }}">Resumen</h1>
         <p id="adminPageSubtitle">Estado general del proceso de participación estatutaria.</p>
       </div>
       <div class="admin-topbar__meta">
@@ -63,9 +63,9 @@
 
     <div class="admin-view is-active" data-admin-view="resumen">
       <div class="kpi-grid">
-        <article class="kpi-card"><span>Asociados</span><strong>{{ stats.associates }}</strong><small>cédulas cargadas</small></article>
+        <article class="kpi-card"><span>{{ t.Personas }}</span><strong>{{ stats.associates }}</strong><small>cédulas cargadas</small></article>
         <article class="kpi-card"><span>Propuestas</span><strong>{{ stats.proposals }}</strong><small>registros recibidos</small></article>
-        <article class="kpi-card"><span>Participantes</span><strong>{{ stats.unique_submitters }}</strong><small>asociados únicos</small></article>
+        <article class="kpi-card"><span>Participantes</span><strong>{{ stats.unique_submitters }}</strong><small>{{ t.personas }} únicos</small></article>
         <article class="kpi-card"><span>Recurrentes</span><strong>{{ stats.repeat_submitters }}</strong><small>más de un envío</small></article>
       </div>
 
@@ -77,7 +77,7 @@
           <div class="status-list">
             <button type="button" data-admin-go="asociados" class="status-list__row">
               <span class="status-check {% if stats.associates %}is-ok{% endif %}">{% if stats.associates %}✓{% else %}!{% endif %}</span>
-              <span><strong>Base de asociados</strong><small>{% if stats.associates %}{{ stats.associates }} cédulas disponibles.{% else %}Pendiente por cargar.{% endif %}</small></span>
+              <span><strong>Base de {{ t.personas }}</strong><small>{% if stats.associates %}{{ stats.associates }} cédulas disponibles.{% else %}Pendiente por cargar.{% endif %}</small></span>
               <b>›</b>
             </button>
             <button type="button" data-admin-go="estatuto" class="status-list__row">
@@ -116,7 +116,7 @@
         {% if recent %}
         <div class="table-wrap">
           <table class="clean-table">
-            <thead><tr><th>ID</th><th>Asociado</th><th>Referencia</th><th>Tipo</th><th>Fecha</th></tr></thead>
+            <thead><tr><th>ID</th><th>{{ t.Persona }}</th><th>Referencia</th><th>Tipo</th><th>Fecha</th></tr></thead>
             <tbody>
             {% for row in recent %}
               <tr>
@@ -137,12 +137,12 @@
     <div class="admin-view" data-admin-view="asociados">
       <section class="dashboard-panel form-panel-admin">
         <div class="dashboard-panel__head dashboard-panel__head--border">
-          <div><span class="card-kicker">VALIDACIÓN DE INGRESO</span><h2>Base de asociados</h2><p>Cargue la base autorizada con cédula, nombre, fecha de expedición y correo electrónico.</p></div>
+          <div><span class="card-kicker">VALIDACIÓN DE INGRESO</span><h2>Base de {{ t.personas }}</h2><p>Cargue la base autorizada con cédula, nombre, fecha de expedición y correo electrónico.</p></div>
           <span class="count-pill">{{ stats.associates }} registros · {{ stats.associates_with_email }} con correo</span>
         </div>
         <form method="post" action="{{ url_for('admin_load_associates') }}" enctype="multipart/form-data" class="admin-form">
           <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
-          <label class="field"><span>Archivo de asociados</span><input type="file" name="base_asociados" accept=".csv,.xlsx,.xlsm" required><small>El archivo debe contener las columnas “cedula”, “nombre” y “fecha_expedicion”. La columna “correo” es opcional y se usa para enviar la confirmación al finalizar el registro; en modo “Agregar”, una fila sin correo conserva el que ya estaba cargado.</small></label>
+          <label class="field"><span>Archivo de {{ t.personas }}</span><input type="file" name="base_asociados" accept=".csv,.xlsx,.xlsm" required><small>El archivo debe contener las columnas “cedula”, “nombre” y “fecha_expedicion”. La columna “correo” es opcional y se usa para enviar la confirmación al finalizar el registro; en modo “Agregar”, una fila sin correo conserva el que ya estaba cargado.</small></label>
           <p class="field"><small>Notificaciones enviadas: {{ stats.notifications_sent }} · Con error: {{ stats.notifications_failed }}</small></p>
           <label class="field"><span>Modo de carga</span><select name="modo"><option value="reemplazar">Reemplazar la base vigente</option><option value="agregar">Agregar a la base actual</option></select></label>
           <div><button class="btn btn--primary" type="submit">Cargar base</button></div>
@@ -153,7 +153,7 @@
     <div class="admin-view" data-admin-view="estatuto">
       <section class="dashboard-panel form-panel-admin">
         <div class="dashboard-panel__head dashboard-panel__head--border">
-          <div><span class="card-kicker">DOCUMENTO OFICIAL</span><h2>Estatuto</h2><p>Este es el PDF que consulta el asociado y sobre el que hace clic para seleccionar la referencia.</p></div>
+          <div><span class="card-kicker">DOCUMENTO OFICIAL</span><h2>Estatuto</h2><p>Este es el PDF que consulta el {{ t.persona }} y sobre el que hace clic para seleccionar la referencia.</p></div>
           <span class="count-pill {% if statute_available %}is-success{% endif %}">{% if statute_available %}Disponible{% else %}Pendiente{% endif %}</span>
         </div>
         {% if statute_available %}
@@ -212,9 +212,9 @@
               </div>
 
               <label class="field">
-                <span>Mensaje para el asociado</span>
+                <span>Mensaje para el {{ t.persona }}</span>
                 <textarea name="mensaje" id="restrictionMessage" rows="3" maxlength="300">Este texto no está habilitado para cambios.</textarea>
-                <small>Este mensaje aparecerá cuando el asociado intente seleccionar el texto bloqueado.</small>
+                <small>Este mensaje aparecerá cuando el {{ t.persona }} intente seleccionar el texto bloqueado.</small>
               </label>
 
               <button class="btn btn--primary btn--full" id="saveRestrictionButton" type="submit" disabled>Guardar como no editable</button>
@@ -245,7 +245,7 @@
                   <th>Parágrafo</th>
                   <th>Numeral</th>
                   <th>Literal</th>
-                  <th>Mensaje para el asociado</th>
+                  <th>Mensaje para el {{ t.persona }}</th>
                   <th>Estado</th>
                   <th>Acciones</th>
                 </tr>
@@ -310,7 +310,7 @@
         {% if dashboard_proposals %}
         <div class="table-wrap">
           <table class="clean-table" id="dashboardProposalsTable">
-            <thead><tr><th>ID</th><th>Asociado</th><th>Referencia</th><th>Tipo</th><th>Fecha</th></tr></thead>
+            <thead><tr><th>ID</th><th>{{ t.Persona }}</th><th>Referencia</th><th>Tipo</th><th>Fecha</th></tr></thead>
             <tbody>
             {% for row in dashboard_proposals %}
               <tr>

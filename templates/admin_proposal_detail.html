@@ -5,7 +5,7 @@
 <section class="page-section">
   <div class="shell detail-grid">
     <section class="light-card">
-      <span class="card-kicker">PROPUESTA #{{ proposal.id }}</span><h2>Asociado</h2>
+      <span class="card-kicker">PROPUESTA #{{ proposal.id }}</span><h2>{{ t.Persona }}</h2>
       <dl class="detail-list"><dt>Cédula</dt><dd>{{ proposal.cedula }}</dd><dt>Nombre</dt><dd>{{ proposal.nombre }}</dd><dt>Fecha</dt><dd>{{ proposal.created_at.replace('T',' ') }}</dd></dl>
     </section>
     <section class="light-card">
