@@ -26,7 +26,8 @@ os.environ.update({
     "DB_ENGINE": "sqlite",
     "SQLITE_PATH": str(_TMP / "app.db"),
     "SECRET_KEY": "k" * 48,
-    "ADMIN_PASSWORD": "admin-pruebas",
+    "PUBLIC_URL": "https://estatutos.pruebas/estatutos",
+    "ADMIN_INICIALES": "Admin Pruebas <admin@pruebas.coop>; correo-invalido; Otra Admin <otra@pruebas.coop>",
     "APP_ENV": "development",
     "EMAIL_HOST": "127.0.0.1",
     "EMAIL_PORT": str(SMTP_PORT),
@@ -83,12 +84,56 @@ def db(app):
     conn.close()
 
 
-def nuevo_cliente(app, admin=False):
+CLAVE_PRUEBAS = "Clave-de-pruebas-123"
+
+
+def usuario_panel(app, correo, rol="admin", nombre=None, clave=CLAVE_PRUEBAS, activo=True):
+    """Crea (o deja como se indica) un usuario del panel y devuelve su id."""
+    import sqlite3
+
+    from werkzeug.security import generate_password_hash
+
+    conn = sqlite3.connect(app.SQLITE_PATH)
+    try:
+        conn.execute(
+            "INSERT INTO admin_users (nombre, correo, rol, activo, created_at) VALUES (?, ?, ?, 1, '2026-01-01T00:00:00') "
+            "ON CONFLICT (correo) DO NOTHING",
+            (nombre or correo.split("@")[0], correo, rol),
+        )
+        conn.execute(
+            "UPDATE admin_users SET rol = ?, activo = ?, password_hash = ? WHERE correo = ?",
+            (rol, 1 if activo else 0, generate_password_hash(clave) if clave else None, correo),
+        )
+        conn.commit()
+        return conn.execute("SELECT id FROM admin_users WHERE correo = ?", (correo,)).fetchone()[0]
+    finally:
+        conn.close()
+
+
+def iniciar_sesion_panel(app, c, correo):
+    import sqlite3
+
+    conn = sqlite3.connect(app.SQLITE_PATH)
+    try:
+        uid, password_hash = conn.execute(
+            "SELECT id, password_hash FROM admin_users WHERE correo = ?", (correo,)
+        ).fetchone()
+    finally:
+        conn.close()
+    with c.session_transaction() as s:
+        s["admin_uid"] = uid
+        s["admin_auth"] = app._huella_sesion(password_hash)
+    return c
+
+
+def nuevo_cliente(app, admin=False, rol="admin"):
     c = app.app.test_client()
     with c.session_transaction() as s:
         s["_csrf_token"] = CSRF
-        if admin:
-            s["is_admin"] = True
+    if admin:
+        correo = "panel-admin@pruebas.coop" if rol == "admin" else "panel-comision@pruebas.coop"
+        usuario_panel(app, correo, rol=rol, nombre="Admin Panel" if rol == "admin" else "Comisión Panel")
+        iniciar_sesion_panel(app, c, correo)
     return c
 
 
@@ -100,3 +145,8 @@ def cliente(app):
 @pytest.fixture
 def admin(app):
     return nuevo_cliente(app, admin=True)
+
+
+@pytest.fixture
+def comision(app):
+    return nuevo_cliente(app, admin=True, rol="comision")

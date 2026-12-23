@@ -125,7 +125,12 @@ if ($envTxt | Where-Object { $_ -match '^[A-Z_]+=["'']' }) {
     Fallar "$EnvFile tiene valores entre comillas; docker run --env-file las pasa literales. Quítelas."
 }
 if ((Valor "SECRET_KEY").Length -lt 32) { Fallar "SECRET_KEY debe tener al menos 32 caracteres aleatorios." }
-if (-not (Valor "ADMIN_PASSWORD_HASH")) { Fallar "Falta ADMIN_PASSWORD_HASH en $EnvFile." }
+if ((Valor "PUBLIC_URL") -notmatch '^https?://[^/?#\s]+(/[^?#\s]*)?$') {
+    Fallar "Falta PUBLIC_URL en $EnvFile (dirección pública de la instancia, p. ej. https://sistemas.coopetrol.coop:8546/estatutos): con ella se arman los enlaces de acceso al panel."
+}
+if (-not (Valor "ADMIN_INICIALES")) {
+    Aviso "$EnvFile no tiene ADMIN_INICIALES: si la base aún no tiene administradores, nadie podrá entrar al panel (use restablecer-admin)."
+}
 $usaPostgres = (Valor "DB_ENGINE") -match '^postgres'
 if ($usaPostgres) {
     $dbUrl = Valor "DATABASE_URL"

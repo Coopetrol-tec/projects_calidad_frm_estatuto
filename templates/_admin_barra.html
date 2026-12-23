@@ -1,0 +1,10 @@
+{# Barra superior de las páginas del panel: usuario en sesión, regreso y salida. #}
+{% set yo = admin_actual() %}
+{% if yo %}
+<span class="admin-user-chip" title="{{ yo.correo }}"><strong>{{ yo.nombre }}</strong><small>{{ ROLES[yo.rol] }}</small></span>
+{% if yo.rol == ROL_ADMIN %}<a class="header-button" href="{{ url_for('admin_dashboard', section=volver_a or 'propuestas') }}">Volver al panel</a>{% endif %}
+<form method="post" action="{{ url_for('admin_logout') }}" class="inline-form">
+  <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+  <button class="header-button" type="submit">Cerrar sesión</button>
+</form>
+{% endif %}

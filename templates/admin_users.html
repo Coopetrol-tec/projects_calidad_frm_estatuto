@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}Usuarios del panel · COOPETROL{% endblock %}
+{% block top_actions %}{% include "_admin_barra.html" %}{% endblock %}
+{% block content %}
+{% set yo = admin_actual() %}
+<section class="page-section">
+  <div class="shell users-grid">
+    <section class="light-card">
+      <div class="panel-head"><div>
+        <span class="card-kicker">USUARIOS DEL PANEL</span><h1>Usuarios</h1>
+        <p><strong>Administrador</strong>: acceso completo. <strong>Comisión</strong>: solo el módulo de Propuestas (consultar y decidir).</p>
+      </div></div>
+      {% if not correo_configurado %}
+      <p class="inline-alert">El envío de correo no está configurado en este servidor: no se podrán enviar los enlaces de acceso.</p>
+      {% endif %}
+      <div class="table-wrap">
+        <table class="clean-table users-table">
+          <thead><tr><th>Nombre</th><th>Perfil</th><th>Estado</th><th>Último ingreso</th><th>Acciones</th></tr></thead>
+          <tbody>
+          {% for u in usuarios %}
+            {% set es_yo = yo and u.id == yo.id %}
+            <tr class="{% if not u.activo %}is-muted{% endif %}">
+              <td><strong>{{ u.nombre }}</strong>{% if es_yo %} <span class="table-tag">Usted</span>{% endif %}<small>{{ u.correo }}</small></td>
+              <td>
+                <form method="post" action="{{ url_for('admin_user_role', user_id=u.id) }}" class="inline-form">
+                  <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                  <select name="rol" aria-label="Perfil de {{ u.nombre }}" {% if es_yo %}disabled title="No puede cambiar su propio perfil"{% endif %}>
+                    {% for clave, nombre in ROLES.items() %}<option value="{{ clave }}" {% if u.rol == clave %}selected{% endif %}>{{ nombre }}</option>{% endfor %}
+                  </select>
+                  {% if not es_yo %}<button class="link-button" type="submit">Guardar</button>{% endif %}
+                </form>
+              </td>
+              <td>
+                {% if u.activo %}<span class="state-tag state-tag--aceptada">Activo</span>{% else %}<span class="state-tag state-tag--rechazada">Inactivo</span>{% endif %}
+                {% if not u.tiene_clave %}<small>Sin contraseña aún</small>{% endif %}
+              </td>
+              <td>{{ u.last_login_at.replace('T',' ') if u.last_login_at else '—' }}</td>
+              <td>
+                <div class="row-actions">
+                  {% if u.activo %}
+                  <form method="post" action="{{ url_for('admin_user_link', user_id=u.id) }}" class="inline-form">
+                    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                    <button class="link-button" type="submit">{% if u.tiene_clave %}Enviar enlace para cambiar contraseña{% else %}Reenviar enlace de acceso{% endif %}</button>
+                  </form>
+                  {% endif %}
+                  {% if not es_yo %}
+                  <form method="post" action="{{ url_for('admin_user_active', user_id=u.id) }}" class="inline-form">
+                    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="activo" value="{{ '0' if u.activo else '1' }}">
+                    <button class="link-button {% if u.activo %}link-button--danger{% endif %}" type="submit">{% if u.activo %}Desactivar{% else %}Activar{% endif %}</button>
+                  </form>
+                  {% endif %}
+                </div>
+              </td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="light-card">
+      <span class="card-kicker">NUEVO USUARIO</span><h2>Agregar usuario</h2>
+      <p>Recibirá por correo un enlace para crear su contraseña (vence en 1 hora; se puede reenviar).</p>
+      <form method="post" action="{{ url_for('admin_create_user') }}" class="simple-form users-form">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+        <label class="field"><span>Nombre completo</span><input name="nombre" maxlength="120" required></label>
+        <label class="field"><span>Correo electrónico</span><input type="email" name="correo" maxlength="254" required></label>
+        <label class="field"><span>Perfil</span>
+          <select name="rol" required>
+            <option value="comision">{{ ROLES['comision'] }}</option>
+            <option value="admin">{{ ROLES['admin'] }}</option>
+          </select>
+        </label>
+        <div><button class="btn btn--primary" type="submit">Crear y enviar enlace</button></div>
+      </form>
+    </section>
+  </div>
+</section>
+{% endblock %}

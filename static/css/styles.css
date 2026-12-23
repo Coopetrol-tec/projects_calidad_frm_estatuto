@@ -1145,3 +1145,63 @@ body.modal-open { overflow: hidden; }
   font-weight: 700;
   cursor: pointer;
 }
+
+/* Acceso al panel: correo, contraseña y enlaces de un solo uso */
+.auth-form { margin-top: 18px; }
+.auth-help { margin-top: 14px !important; text-align: center; }
+.auth-actions { margin-top: 18px; }
+.form-errors { margin: 14px 0 0; padding: 12px 14px 12px 32px; background: #fdf2f2; border: 1px solid #f1caca; border-radius: 12px; color: #7c2929; }
+.form-errors li + li { margin-top: 4px; }
+.inline-alert { margin: 12px 0 0 !important; padding: 11px 14px; background: #fff6dc; border-radius: 12px; color: var(--warning) !important; font-weight: 650; }
+.inline-form { display: inline-flex; align-items: center; gap: 8px; margin: 0; }
+.admin-user-chip { display: inline-grid; line-height: 1.2; text-align: right; margin-right: 4px; }
+.admin-user-chip small, .admin-sidebar__user small { color: var(--muted); font-size: .78rem; }
+.admin-sidebar__user { display: grid; padding: 6px 11px 10px; line-height: 1.25; }
+.admin-sidebar__user strong { font-size: .92rem; }
+
+/* Estados de las propuestas */
+.state-tag { display: inline-flex; padding: 4px 9px; border-radius: 999px; font-size: .78rem; font-weight: 760; background: #eef1f0; color: #4d5c55; white-space: nowrap; }
+.state-tag--pendiente { background: #fff4d6; color: #7a5600; }
+.state-tag--aceptada { background: var(--green-soft); color: var(--green-dark); }
+.state-tag--rechazada { background: #fbeaea; color: #8f2f2f; }
+.state-tag--unificada { background: #e8f0fb; color: #22508f; }
+.state-tag--large { font-size: 1rem; padding: 6px 14px; }
+.clean-table td .state-tag + small { display: block; }
+.state-filter { display: flex; flex-wrap: wrap; gap: 8px; margin: 16px 0 0; }
+.state-filter__item { display: inline-flex; align-items: center; gap: 7px; padding: 7px 12px; border: 1px solid var(--line); border-radius: 999px; color: #415249; font-weight: 680; font-size: .9rem; background: #fff; }
+.state-filter__item:hover { text-decoration: none; background: #f3f7f4; }
+.state-filter__item.is-active { background: var(--green-soft); border-color: #c9e3d2; color: var(--green-dark); }
+.state-filter__item b { font-weight: 800; }
+.state-dot { width: 8px; height: 8px; border-radius: 50%; background: #9aa6a0; }
+.state-dot--pendiente { background: #e0a100; }
+.state-dot--aceptada { background: var(--green); }
+.state-dot--rechazada { background: var(--danger); }
+.state-dot--unificada { background: #2f6fc4; }
+.link-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; }
+
+/* Decisión al final del detalle */
+.decision-card { border: 2px solid #c9e3d2; }
+.decision-card .simple-form { margin-top: 14px; }
+.required-mark { color: var(--danger); font-style: normal; font-weight: 650; font-size: .85rem; }
+.optional-mark { color: var(--muted); font-style: normal; font-weight: 600; font-size: .85rem; }
+.decision-buttons { display: flex; flex-wrap: wrap; gap: 10px; }
+.decision-btn { min-width: 140px; }
+.decision-btn--aceptada { background: var(--green); color: #fff; }
+.decision-btn--aceptada:hover { background: var(--green-dark); }
+.decision-btn--rechazada { background: var(--danger); color: #fff; }
+.decision-btn--rechazada:hover { background: #962f2f; }
+.decision-btn--unificada { background: #2f6fc4; color: #fff; }
+.decision-btn--unificada:hover { background: #22508f; }
+
+/* Usuarios del panel */
+.users-grid { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; align-items: start; }
+.users-table select { width: auto; padding: 7px 10px; border-radius: 9px; }
+.users-table tr.is-muted td { color: var(--muted); }
+.row-actions { display: grid; gap: 4px; justify-items: start; }
+.link-button { border: 0; background: transparent; padding: 2px 0; color: var(--green-dark); font-weight: 700; cursor: pointer; text-align: left; }
+.link-button:hover { text-decoration: underline; }
+.link-button--danger { color: #8f3d3d; }
+.users-form { margin-top: 14px; }
+@media (max-width: 1050px) {
+  .users-grid { grid-template-columns: 1fr; }
+}

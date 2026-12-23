@@ -177,6 +177,64 @@ def construir_mensaje(destino: str, nombre: str, propuestas, app_name: str) -> E
     return msg
 
 
+def construir_mensaje_acceso(destino, nombre, enlace, motivo, app_name, instancia, horas_vigencia=1) -> EmailMessage:
+    """Enlace de un solo uso para crear (motivo="activacion") o restablecer la contraseña del panel."""
+    cfg = configuracion()
+    primera_vez = motivo == "activacion"
+    accion = "crear" if primera_vez else "restablecer"
+    panel = f"panel de administración de {app_name} ({instancia})"
+    asunto = f"{'Cree' if primera_vez else 'Restablezca'} su contraseña del panel de administración - COOPETROL"
+    intro = (
+        f"Se le habilitó el acceso al {panel}. Para ingresar, primero cree su contraseña."
+        if primera_vez else
+        f"Recibimos una solicitud para restablecer su contraseña del {panel}."
+    )
+    vigencia = (
+        f"El enlace vence en {horas_vigencia} hora{'s' if horas_vigencia != 1 else ''} y sirve una sola vez. "
+        "Si vence, solicite uno nuevo desde la pantalla de ingreso con la opción "
+        "«¿Primer ingreso u olvidó su contraseña?»."
+    )
+    aviso = (
+        "Si usted no solicitó este correo, ignórelo: su contraseña no cambia mientras no use el enlace."
+    )
+    pie = "Este es un mensaje automático; por favor no responda a este correo."
+
+    texto = "\n".join([
+        f"Hola, {nombre}:", "", intro, "", f"Para {accion} su contraseña abra este enlace:", enlace, "",
+        vigencia, "", aviso, "", pie,
+    ])
+    html = f"""<!doctype html>
+<html lang="es"><body style="margin:0;background:#f3f4f6;font-family:Arial,Helvetica,sans-serif;color:#1f2937">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="padding:24px 12px">
+<tr><td align="center">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;background:#ffffff;border-radius:8px;overflow:hidden">
+<tr><td style="background:#0B8F3A;color:#ffffff;padding:20px 24px;font-size:18px;font-weight:bold">{escape(app_name)} · {escape(instancia)}</td></tr>
+<tr><td style="padding:24px">
+<p style="margin:0 0 12px">Hola, <strong>{escape(nombre)}</strong>:</p>
+<p style="margin:0 0 20px">{escape(intro)}</p>
+<p style="margin:0 0 20px;text-align:center"><a href="{escape(enlace, quote=True)}" style="display:inline-block;background:#0B8F3A;color:#ffffff;text-decoration:none;font-weight:bold;padding:12px 22px;border-radius:8px">{escape(accion.capitalize())} contraseña</a></p>
+<p style="margin:0 0 12px;font-size:13px;color:#4b5563">Si el botón no funciona, copie esta dirección en su navegador:<br><span style="word-break:break-all">{escape(enlace)}</span></p>
+<p style="margin:0 0 12px">{escape(vigencia)}</p>
+<p style="margin:0;padding:12px;background:#f9fafb;border-left:4px solid #0B8F3A">{escape(aviso)}</p>
+</td></tr>
+<tr><td style="padding:12px 24px;background:#f9fafb;color:#6b7280;font-size:12px">{escape(pie)}</td></tr>
+</table>
+</td></tr></table>
+</body></html>"""
+
+    msg = EmailMessage()
+    msg["Subject"] = asunto
+    msg["From"] = cfg["from"]
+    msg["To"] = destino
+    msg["Date"] = formatdate(localtime=True)
+    dominio = parseaddr(cfg["from"])[1].split("@")[-1] or None
+    msg["Message-ID"] = make_msgid(domain=dominio)
+    msg["Auto-Submitted"] = "auto-generated"
+    msg.set_content(texto)
+    msg.add_alternative(html, subtype="html")
+    return msg
+
+
 def enviar(msg: EmailMessage) -> None:
     cfg = configuracion()
     contexto = ssl.create_default_context()
