@@ -1,0 +1,385 @@
+"""Panel administrativo: ingreso por correo, perfiles, enlaces de acceso, usuarios y decisiones."""
+import email
+import io
+import re
+import time
+from email import policy
+
+import pytest
+from openpyxl import load_workbook
+
+from conftest import CLAVE_PRUEBAS, CSRF, iniciar_sesion_panel, nuevo_cliente, usuario_panel
+
+
+def esperar(cond, segundos=10):
+    fin = time.time() + segundos
+    while time.time() < fin:
+        if cond():
+            return True
+        time.sleep(0.1)
+    return cond()
+
+
+@pytest.fixture(autouse=True)
+def limites_limpios(app):
+    for limitador in (
+        app.admin_login_limiter, app.admin_correo_limiter, app.recuperacion_ip_limiter,
+        app.recuperacion_correo_limiter, app.token_ip_limiter,
+    ):
+        limitador._attempts.clear()
+
+
+def ingresar_panel(app, correo, clave=CLAVE_PRUEBAS, c=None, **kw):
+    c = c or nuevo_cliente(app)
+    r = c.post("/admin", data={"_csrf_token": CSRF, "correo": correo, "password": clave}, **kw)
+    with c.session_transaction() as s:  # el ingreso renueva la sesión y su token
+        s["_csrf_token"] = CSRF
+    return c, r
+
+
+def crear_propuesta(db, articulo="48", nombre="Persona Prueba", cedula="999"):
+    cur = db.execute(
+        "INSERT INTO proposals (cedula, nombre, capitulo, articulo, tipo_cambio, propuesta, consentimiento_at, created_at) "
+        "VALUES (?, ?, 'CAPÍTULO I', ?, 'Modificación', 'Texto propuesto', '2026-01-01T00:00:00', '2026-01-01T00:00:00')",
+        (cedula, nombre, articulo),
+    )
+    db.commit()
+    return cur.lastrowid
+
+
+def decidir(c, pid, decision, observacion="Revisada en comisión", unifica_con="", **kw):
+    return c.post(f"/admin/propuestas/{pid}/decision", data={
+        "_csrf_token": CSRF, "decision": decision, "observacion": observacion, "unifica_con": unifica_con,
+    }, **kw)
+
+
+def ultimo_correo(buzon):
+    return email.message_from_bytes(buzon.mensajes[-1].content, policy=policy.default)
+
+
+def enlace_del_correo(msg):
+    texto = msg.get_body(("plain",)).get_content()
+    return re.search(r"https://\S+/admin/clave/\S+", texto).group(0)
+
+
+# --- Administradores iniciales (ADMIN_INICIALES) -------------------------------
+
+def test_parse_admin_iniciales(app):
+    entradas = app.parse_admin_iniciales(
+        "Diego Pérez <DPerez@Coop.coop>;  ; sin-correo ; ana@coop.coop\n Repetido <dperez@coop.coop>"
+    )
+    assert entradas == [("Diego Pérez", "dperez@coop.coop"), ("ana", "ana@coop.coop")]
+
+
+def test_admin_iniciales_se_crean_sin_contraseña(app, db):
+    filas = dict(db.execute(
+        "SELECT correo, rol FROM admin_users WHERE correo IN ('admin@pruebas.coop', 'otra@pruebas.coop')"
+    ).fetchall())
+    assert filas == {"admin@pruebas.coop": "admin", "otra@pruebas.coop": "admin"}
+    assert db.execute("SELECT password_hash FROM admin_users WHERE correo = 'otra@pruebas.coop'").fetchone()[0] is None
+
+
+def test_sembrar_no_pisa_cambios_hechos_en_el_panel(app, db):
+    usuario_panel(app, "sembrado@pruebas.coop", rol="comision", activo=False)
+    with app.app.app_context():
+        assert app.seed_admin_users([("Sembrado", "sembrado@pruebas.coop")]) == 0
+    assert db.execute("SELECT rol, activo FROM admin_users WHERE correo = 'sembrado@pruebas.coop'").fetchone() == ("comision", 0)
+
+
+# --- Ingreso ---------------------------------------------------------------------
+
+def test_admin_ingresa_al_dashboard_y_comision_a_propuestas(app):
+    usuario_panel(app, "a1@pruebas.coop", rol="admin")
+    usuario_panel(app, "c1@pruebas.coop", rol="comision")
+    _, r = ingresar_panel(app, "A1@Pruebas.coop")
+    assert r.status_code == 302 and r.headers["Location"].endswith("/admin/dashboard")
+    _, r = ingresar_panel(app, "c1@pruebas.coop")
+    assert r.status_code == 302 and r.headers["Location"].endswith("/admin/propuestas")
+
+
+@pytest.mark.parametrize("correo, clave", [
+    ("a1@pruebas.coop", "otra-clave-999"),        # contraseña errada
+    ("noexiste@pruebas.coop", CLAVE_PRUEBAS),     # correo sin cuenta
+    ("otra@pruebas.coop", ""),                     # cuenta sin contraseña aún
+])
+def test_ingreso_fallido_da_un_mensaje_generico(app, correo, clave):
+    usuario_panel(app, "a1@pruebas.coop")
+    c, r = ingresar_panel(app, correo, clave)
+    assert r.status_code == 200
+    assert "Correo o contraseña incorrectos." in r.get_data(as_text=True)
+    assert c.get("/admin/dashboard").status_code == 302
+
+
+def test_usuario_inactivo_no_ingresa(app):
+    usuario_panel(app, "inactivo@pruebas.coop", activo=False)
+    _, r = ingresar_panel(app, "inactivo@pruebas.coop")
+    assert "Correo o contraseña incorrectos." in r.get_data(as_text=True)
+
+
+def test_bloqueo_por_correo_tras_cinco_fallos(app):
+    usuario_panel(app, "bloqueo@pruebas.coop")
+    for _ in range(5):
+        ingresar_panel(app, "bloqueo@pruebas.coop", "mala-clave-123")
+    _, r = ingresar_panel(app, "bloqueo@pruebas.coop")  # aun con la clave correcta
+    assert r.status_code == 429
+
+
+def test_desactivar_cierra_la_sesion_abierta(app, db):
+    uid = usuario_panel(app, "sesion@pruebas.coop")
+    c, _ = ingresar_panel(app, "sesion@pruebas.coop")
+    assert c.get("/admin/dashboard").status_code == 200
+    db.execute("UPDATE admin_users SET activo = 0 WHERE id = ?", (uid,))
+    db.commit()
+    r = c.get("/admin/dashboard")
+    assert r.status_code == 302 and r.headers["Location"].endswith("/admin")
+
+
+def test_cambiar_contraseña_invalida_sesiones_anteriores(app):
+    usuario_panel(app, "huella@pruebas.coop")
+    c, _ = ingresar_panel(app, "huella@pruebas.coop")
+    usuario_panel(app, "huella@pruebas.coop", clave="Otra-clave-456")
+    assert c.get("/admin/dashboard").status_code == 302
+
+
+def test_la_contraseña_compartida_ya_no_existe(app):
+    assert "ADMIN_PASSWORD_HASH" not in app.app.config and "ADMIN_PASSWORD" not in app.app.config
+    html = app.app.test_client().get("/admin").get_data(as_text=True)
+    assert 'name="correo"' in html and "Primer ingreso u olvidó su contraseña" in html
+
+
+# --- Perfil Comisión -------------------------------------------------------------
+
+@pytest.mark.parametrize("ruta", ["/admin/dashboard", "/admin/exportar.xlsx", "/admin/usuarios"])
+def test_comision_solo_entra_a_propuestas(comision, ruta):
+    r = comision.get(ruta)
+    assert r.status_code == 302 and r.headers["Location"].endswith("/admin/propuestas")
+
+
+def test_comision_no_modifica_configuracion(app, comision, db):
+    r = comision.post("/admin/configuracion", data={"_csrf_token": CSRF, "statute_title": "Hackeado"})
+    assert r.status_code == 302
+    assert db.execute("SELECT value FROM settings WHERE key = 'statute_title'").fetchone()[0] != "Hackeado"
+
+
+def test_comision_consulta_y_decide(app, comision, db):
+    pid = crear_propuesta(db)
+    assert comision.get("/admin/propuestas").status_code == 200
+    html = comision.get(f"/admin/propuestas/{pid}").get_data(as_text=True)
+    assert "Acepta" in html and "Rechaza" in html and "Unifica" in html
+    assert "Volver al panel" not in html  # la Comisión no tiene dashboard
+    r = decidir(comision, pid, "rechazada", "No procede")
+    assert r.status_code == 302
+    assert db.execute("SELECT estado, estado_usuario FROM proposals WHERE id = ?", (pid,)).fetchone() == (
+        "rechazada", "Comisión Panel")
+
+
+# --- Enlaces de acceso (primer ingreso y recuperación) ---------------------------
+
+def test_recuperar_envia_enlace_con_public_url_y_permite_crear_contraseña(app, buzon, db):
+    usuario_panel(app, "nuevo@pruebas.coop", nombre="Nuevo Usuario", clave=None)
+    antes = len(buzon.mensajes)
+    # El Host de la petición no influye en el enlace (evita envenenar el enlace de recuperación).
+    malicioso = "http://sitio-malicioso.example"
+    atacante = app.app.test_client()
+    with atacante.session_transaction(base_url=malicioso) as s:
+        s["_csrf_token"] = CSRF
+    r = atacante.post("/admin/recuperar", base_url=malicioso,
+                      data={"_csrf_token": CSRF, "correo": "Nuevo@Pruebas.coop"})
+    assert r.status_code == 302
+    assert esperar(lambda: len(buzon.mensajes) == antes + 1)
+    msg = ultimo_correo(buzon)
+    assert buzon.mensajes[-1].rcpt_tos == ["nuevo@pruebas.coop"]
+    assert "Cree su contraseña" in msg["Subject"]
+    enlace = enlace_del_correo(msg)
+    assert enlace.startswith("https://estatutos.pruebas/estatutos/admin/clave/")
+    ruta = enlace[len("https://estatutos.pruebas/estatutos"):]
+    token = ruta.rsplit("/", 1)[1]
+    # Solo se guarda el hash del token.
+    assert db.execute("SELECT COUNT(*) FROM admin_password_tokens WHERE token_hash = ?", (token,)).fetchone()[0] == 0
+
+    c = nuevo_cliente(app)
+    pagina = c.get(ruta)
+    assert pagina.status_code == 200 and pagina.headers["Referrer-Policy"] == "no-referrer"
+    with c.session_transaction() as s:
+        s["_csrf_token"] = CSRF
+    r = c.post(ruta, data={"_csrf_token": CSRF, "password": "corta1", "password2": "corta1"})
+    assert r.status_code == 422 and "al menos 10 caracteres" in r.get_data(as_text=True)
+    r = c.post(ruta, data={"_csrf_token": CSRF, "password": "Nueva-clave-789", "password2": "Nueva-clave-789"})
+    assert r.status_code == 302 and r.headers["Location"].endswith("/admin")
+    # Un solo uso.
+    assert c.get(ruta).status_code == 404
+    _, r = ingresar_panel(app, "nuevo@pruebas.coop", "Nueva-clave-789")
+    assert r.headers["Location"].endswith("/admin/dashboard")
+
+
+def test_recuperar_con_correo_desconocido_responde_igual_y_no_envia(app, buzon):
+    antes = len(buzon.mensajes)
+    c = nuevo_cliente(app)
+    r = c.post("/admin/recuperar", data={"_csrf_token": CSRF, "correo": "nadie@pruebas.coop"}, follow_redirects=True)
+    assert app.MENSAJE_RECUPERACION in r.get_data(as_text=True)
+    time.sleep(0.5)
+    assert len(buzon.mensajes) == antes
+
+
+def test_enlace_vencido_o_reemplazado_no_sirve(app, db):
+    uid = usuario_panel(app, "vence@pruebas.coop")
+    with app.app.test_request_context():
+        viejo = app.emitir_token_clave(uid, "recuperacion")
+        nuevo = app.emitir_token_clave(uid, "recuperacion")
+    c = nuevo_cliente(app)
+    assert c.get(f"/admin/clave/{viejo}").status_code == 404  # reemplazado por uno más reciente
+    assert c.get(f"/admin/clave/{nuevo}").status_code == 200
+    db.execute("UPDATE admin_password_tokens SET expires_at = '2000-01-01T00:00:00' WHERE user_id = ?", (uid,))
+    db.commit()
+    assert c.get(f"/admin/clave/{nuevo}").status_code == 404
+
+
+# --- Usuarios ----------------------------------------------------------------------
+
+def test_admin_crea_usuario_y_se_envia_el_enlace(app, admin, buzon, db):
+    antes = len(buzon.mensajes)
+    r = admin.post("/admin/usuarios/crear", data={
+        "_csrf_token": CSRF, "nombre": "  Comisionada   Uno ", "correo": "Comisionada1@Pruebas.coop", "rol": "comision",
+    }, follow_redirects=True)
+    assert "Usuario creado" in r.get_data(as_text=True)
+    assert db.execute("SELECT nombre, rol, activo FROM admin_users WHERE correo = 'comisionada1@pruebas.coop'").fetchone() == (
+        "Comisionada Uno", "comision", 1)
+    assert esperar(lambda: len(buzon.mensajes) == antes + 1)
+    assert buzon.mensajes[-1].rcpt_tos == ["comisionada1@pruebas.coop"]
+
+    r = admin.post("/admin/usuarios/crear", data={
+        "_csrf_token": CSRF, "nombre": "Otra", "correo": "comisionada1@pruebas.coop", "rol": "admin",
+    }, follow_redirects=True)
+    assert "Ya existe un usuario con ese correo." in r.get_data(as_text=True)
+
+
+def test_admin_no_puede_desactivarse_ni_quitarse_el_perfil(app, admin, db):
+    uid = db.execute("SELECT id FROM admin_users WHERE correo = 'panel-admin@pruebas.coop'").fetchone()[0]
+    r = admin.post(f"/admin/usuarios/{uid}/activo", data={"_csrf_token": CSRF, "activo": "0"}, follow_redirects=True)
+    assert "No puede desactivarse a sí mismo." in r.get_data(as_text=True)
+    r = admin.post(f"/admin/usuarios/{uid}/rol", data={"_csrf_token": CSRF, "rol": "comision"}, follow_redirects=True)
+    assert "No puede quitarse a sí mismo el perfil de Administrador." in r.get_data(as_text=True)
+    assert db.execute("SELECT rol, activo FROM admin_users WHERE id = ?", (uid,)).fetchone() == ("admin", 1)
+
+
+def test_admin_cambia_perfil_y_desactiva_a_otro(app, admin, db):
+    otro = usuario_panel(app, "otro@pruebas.coop", rol="admin")
+    admin.post(f"/admin/usuarios/{otro}/rol", data={"_csrf_token": CSRF, "rol": "comision"})
+    admin.post(f"/admin/usuarios/{otro}/activo", data={"_csrf_token": CSRF, "activo": "0"})
+    assert db.execute("SELECT rol, activo FROM admin_users WHERE id = ?", (otro,)).fetchone() == ("comision", 0)
+    html = admin.get("/admin/usuarios").get_data(as_text=True)
+    assert "otro@pruebas.coop" in html and "Inactivo" in html
+    admin.post(f"/admin/usuarios/{otro}/activo", data={"_csrf_token": CSRF, "activo": "1"})
+    assert db.execute("SELECT activo FROM admin_users WHERE id = ?", (otro,)).fetchone()[0] == 1
+
+
+def test_reenviar_enlace(app, admin, buzon):
+    otro = usuario_panel(app, "reenvio@pruebas.coop", clave=None)
+    antes = len(buzon.mensajes)
+    r = admin.post(f"/admin/usuarios/{otro}/enlace", data={"_csrf_token": CSRF}, follow_redirects=True)
+    assert "un enlace nuevo" in r.get_data(as_text=True)
+    assert esperar(lambda: len(buzon.mensajes) == antes + 1)
+    assert buzon.mensajes[-1].rcpt_tos == ["reenvio@pruebas.coop"]
+
+
+def test_comando_de_emergencia_restablece_un_administrador(app, db):
+    usuario_panel(app, "emergencia@pruebas.coop", rol="comision", activo=False)
+    resultado = app.app.test_cli_runner().invoke(
+        args=["restablecer-admin", "Emergencia@Pruebas.coop"], input="Emergencia-123\nEmergencia-123\n",
+    )
+    assert resultado.exit_code == 0, resultado.output
+    assert db.execute("SELECT rol, activo FROM admin_users WHERE correo = 'emergencia@pruebas.coop'").fetchone() == ("admin", 1)
+    _, r = ingresar_panel(app, "emergencia@pruebas.coop", "Emergencia-123")
+    assert r.headers["Location"].endswith("/admin/dashboard")
+
+    debil = app.app.test_cli_runner().invoke(args=["restablecer-admin", "x@pruebas.coop"], input="corta\ncorta\n")
+    assert debil.exit_code != 0
+
+
+# --- Decisiones sobre las propuestas ---------------------------------------------
+
+def test_observaciones_son_obligatorias(app, admin, db):
+    pid = crear_propuesta(db)
+    r = decidir(admin, pid, "aceptada", observacion="   ")
+    assert r.status_code == 422 and "son obligatorias" in r.get_data(as_text=True)
+    assert db.execute("SELECT estado FROM proposals WHERE id = ?", (pid,)).fetchone()[0] == "pendiente"
+
+
+def test_acepta_registra_estado_e_historial(app, admin, db):
+    pid = crear_propuesta(db)
+    assert decidir(admin, pid, "aceptada", "Se acoge").status_code == 302
+    assert db.execute("SELECT estado, estado_observacion FROM proposals WHERE id = ?", (pid,)).fetchone() == (
+        "aceptada", "Se acoge")
+    html = admin.get(f"/admin/propuestas/{pid}").get_data(as_text=True)
+    assert "Se acoge" in html and "Admin Panel" in html and "Cambiar la decisión" in html
+
+
+@pytest.mark.parametrize("texto, error", [
+    ("", "Indique el número de la propuesta"),
+    ("propuesta de Ana", "solo números de propuesta"),
+    ("99999999", "No existe la propuesta #99999999"),
+])
+def test_unifica_valida_el_destino(app, admin, db, texto, error):
+    pid = crear_propuesta(db)
+    r = decidir(admin, pid, "unificada", unifica_con=texto)
+    assert r.status_code == 422 and error in r.get_data(as_text=True)
+
+
+def test_unifica_consigo_misma_no_se_permite(app, admin, db):
+    pid = crear_propuesta(db)
+    r = decidir(admin, pid, "unificada", unifica_con=str(pid))
+    assert r.status_code == 422 and "consigo misma" in r.get_data(as_text=True)
+
+
+def test_unifica_enlaza_ambas_propuestas_y_se_puede_revertir(app, admin, db):
+    destino = crear_propuesta(db, nombre="Johana Prueba")
+    otra = crear_propuesta(db, nombre="Tercera Prueba")
+    pid = crear_propuesta(db, nombre="Diego Prueba")
+    r = decidir(admin, pid, "unificada", "Dicen lo mismo", unifica_con=f"#{destino} y {otra}")
+    assert r.status_code == 302
+    assert db.execute("SELECT destino_id FROM proposal_unions WHERE proposal_id = ? ORDER BY destino_id", (pid,)).fetchall() == [
+        (destino,), (otra,)]
+    assert f"#{pid}" in admin.get(f"/admin/propuestas/{destino}").get_data(as_text=True)  # visible en la otra
+    # La propuesta del medio no puede unificarse con la que ya está unificada (evita ciclos).
+    r = decidir(admin, destino, "unificada", unifica_con=str(pid))
+    assert r.status_code == 422 and "ya está unificada" in r.get_data(as_text=True)
+
+    assert decidir(admin, pid, "pendiente", "Se revisa de nuevo").status_code == 302
+    assert db.execute("SELECT COUNT(*) FROM proposal_unions WHERE proposal_id = ?", (pid,)).fetchone()[0] == 0
+    historial = db.execute(
+        "SELECT estado, unifica_con FROM proposal_decisions WHERE proposal_id = ? ORDER BY id", (pid,)
+    ).fetchall()
+    assert historial == [("unificada", f"#{destino}, #{otra}"), ("pendiente", None)]
+
+
+def test_listado_filtra_por_estado_y_busca_por_numero(app, admin, db):
+    pid = crear_propuesta(db, nombre="Filtro Estado")
+    decidir(admin, pid, "rechazada", "No")
+    html = admin.get("/admin/propuestas?estado=rechazada").get_data(as_text=True)
+    assert f"#{pid}" in html and "Rechazadas" in html
+    assert f">#{pid}<" not in admin.get("/admin/propuestas?estado=aceptada").get_data(as_text=True)
+    assert f">#{pid}<" in admin.get(f"/admin/propuestas?q=%23{pid}").get_data(as_text=True)
+
+
+def test_excel_incluye_estado_unificacion_e_historial(app, admin, db):
+    destino = crear_propuesta(db)
+    pid = crear_propuesta(db)
+    decidir(admin, pid, "unificada", "=HIPERVINCULO(\"x\")", unifica_con=str(destino))
+    wb = load_workbook(io.BytesIO(admin.get("/admin/exportar.xlsx").data))
+    ws = wb["Propuestas"]
+    encabezados = [c.value for c in ws[1]]
+    for titulo in ("Estado", "Observaciones de la decisión", "Unificada con", "Propuestas unificadas en esta"):
+        assert titulo in encabezados
+    filas = {row[0]: dict(zip(encabezados, row)) for row in ws.iter_rows(min_row=2, values_only=True)}
+    assert filas[pid]["Estado"] == "Unificada" and filas[pid]["Unificada con"] == f"#{destino}"
+    assert filas[destino]["Propuestas unificadas en esta"] == f"#{pid}"
+    assert filas[pid]["Observaciones de la decisión"].startswith("'=")  # sin inyección de fórmulas
+    historial = list(wb["Historial de decisiones"].iter_rows(min_row=2, values_only=True))
+    assert any(fila[0] == pid and fila[1] == "Unificada" for fila in historial)
+
+
+def test_enter_en_un_campo_no_registra_una_decision(app, admin, db):
+    html = admin.get(f"/admin/propuestas/{crear_propuesta(db)}").get_data(as_text=True)
+    formulario = html[html.index('id="decision"'):]
+    primer_boton = re.search(r"<button[^>]*>", formulario).group(0)
+    assert "disabled" in primer_boton

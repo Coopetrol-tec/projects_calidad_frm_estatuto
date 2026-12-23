@@ -4,6 +4,41 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 `coopetrol/estatutos:X.Y.Z`. Para volver a una versión anterior ver
 "Versiones y reversión" en `DESPLIEGUE_DOCKER.md`.
 
+## 1.3.0 — 2026-12-23
+
+- **Ingreso al panel con correo y contraseña**, en las dos instancias (asociados y empleados). Se
+  retira la contraseña compartida (`ADMIN_PASSWORD_HASH` ya no se usa).
+  - Perfiles: **Administrador** (todo el panel) y **Comisión** (solo el módulo de Propuestas:
+    consultar y decidir).
+  - Primer ingreso y recuperación con «¿Primer ingreso u olvidó su contraseña?»: enlace por correo
+    de un solo uso que vence en 1 hora. La respuesta es la misma exista o no el correo, el enlace
+    se arma con `PUBLIC_URL` (nunca con el dominio que envía el navegador) y la base solo guarda
+    el hash del enlace.
+  - Contraseñas de mínimo 10 caracteres con letras y números (hash scrypt). Al cambiar la
+    contraseña, desactivar a alguien o cambiarle el perfil, su sesión abierta lo refleja de
+    inmediato.
+  - Límite de intentos por correo (5 en 15 minutos) y por IP; solicitudes de enlace limitadas
+    por correo (3 por hora) y por IP. Todo queda en el log de auditoría.
+  - Sección **Usuarios** (solo Administrador): crear (nombre, correo, perfil), cambiar perfil,
+    activar/desactivar y reenviar el enlace. Nadie puede desactivarse ni quitarse el perfil de
+    Administrador a sí mismo.
+  - `ADMIN_INICIALES` en el `.env` de cada servidor crea los administradores iniciales (solo si
+    su correo no existe). Los nombres y correos no están en el código.
+  - Acceso de emergencia: `python -m flask --app app restablecer-admin <correo>`.
+- **Decisión sobre cada propuesta**: al final del detalle, botones **Acepta**, **Rechaza** y
+  **Unifica** con **Observaciones** obligatorias. «Unifica» une la propuesta a otra(s) por número
+  (p. ej. dos propuestas iguales sobre el artículo 48); el enlace se ve en las dos. La decisión se
+  puede cambiar (también volver a Pendiente) y cada cambio queda en el historial con quién, cuándo,
+  estado y observación. El detalle lista las demás propuestas del mismo artículo para facilitar la
+  unificación.
+- Listado de propuestas: filtro y conteo por estado, búsqueda por número (`150` o `#150`) y
+  búsqueda sin distinguir mayúsculas en PostgreSQL. El detalle muestra también la justificación,
+  la modalidad y el grupo.
+- Excel: columnas de estado, observaciones, «Unificada con», «Propuestas unificadas en esta»,
+  quién decidió y cuándo, y una hoja «Historial de decisiones».
+- Despliegue: `PUBLIC_URL` es obligatoria en producción; `actualizar.ps1` y `qa.sh` la validan
+  antes de tocar nada y avisan si falta `ADMIN_INICIALES`.
+
 ## 1.2.4 — 2026-12-23
 
 - Lectura del Estatuto corregida (parser versión 4):

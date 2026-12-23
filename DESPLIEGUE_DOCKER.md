@@ -63,7 +63,9 @@ Copy-Item .env.production.example .env.production
 Edite `.env.production` y defina como mínimo:
 
 - `SECRET_KEY` → `python -c "import secrets; print(secrets.token_hex(32))"`
-- `ADMIN_PASSWORD_HASH` → entre **comillas simples** (el hash contiene `$`).
+- `PUBLIC_URL` → la dirección pública de la instancia, sin `/` final
+  (`https://sistemas.coopetrol.coop:8546/estatutos`).
+- `ADMIN_INICIALES` → los administradores iniciales, `Nombre <correo>` separados por `;`, sin comillas.
 - `POSTGRES_PASSWORD` y la **misma** clave dentro de `DATABASE_URL` (host `db`).
 
 ## 5. Construir y levantar
@@ -219,7 +221,9 @@ de los de asociados: `https://sistemas.coopetrol.coop:8546/estatutos-empleados/`
 | Volúmenes | `estatuto_*` | `estatuto_emp_*` |
 | Proxy de Tomcat | `deploy\tomcat\estatutos.war` | `deploy\tomcat\estatutos-empleados.war` |
 
-`.env.empleados` tiene su propia `SECRET_KEY` y `ADMIN_PASSWORD_HASH`, `URL_PREFIX` y
+`.env.empleados` tiene su propia `SECRET_KEY`, su `PUBLIC_URL`
+(`https://sistemas.coopetrol.coop:8546/estatutos-empleados`) y sus `ADMIN_INICIALES` (los usuarios
+del panel son independientes en cada instancia, porque las bases están separadas), `URL_PREFIX` y
 `APPLICATION_ROOT` en `/estatutos-empleados`, **`SESSION_COOKIE_NAME` distinto** (ambas
 instancias comparten dominio; con el mismo nombre las sesiones se pisarían) y `AUDIENCIA=empleados`,
 que cambia los textos "asociado" por "empleado" (sin la variable se usa `asociados`). El usuario
@@ -277,7 +281,27 @@ Un fallo de correo nunca impide finalizar el registro.
 La imagen se ejecuta con `APP_ENV=production` y **no arranca** si:
 
 - `SECRET_KEY` falta, tiene menos de 32 caracteres o es un valor de ejemplo;
-- falta `ADMIN_PASSWORD_HASH` (ya no se acepta `ADMIN_PASSWORD` en texto plano).
+- falta `PUBLIC_URL` o no es una dirección `https://` / `http://` válida.
+
+`deploy\actualizar.ps1` y `deploy/qa.sh` validan `PUBLIC_URL` antes de tocar nada y avisan si
+falta `ADMIN_INICIALES`. `ADMIN_PASSWORD_HASH` ya no se usa (el panel tiene usuarios propios):
+se puede borrar de los `.env`.
+
+### Usuarios del panel
+
+- Perfiles: **Administrador** (todo) y **Comisión** (solo Propuestas: consultar y decidir).
+- `ADMIN_INICIALES` crea los administradores al arrancar, solo si su correo no existe; los cambios
+  hechos después en **Usuarios** (perfil, desactivación) se respetan.
+- Primer ingreso y olvido de contraseña: enlace por correo de un solo uso que vence en 1 hora
+  (requiere las variables `EMAIL_*`).
+- Acceso de emergencia, en el servidor:
+
+  ```powershell
+  docker exec -it estatutos python -m flask --app app restablecer-admin correo@coopetrol.coop
+  docker exec -it estatutos-empleados python -m flask --app app restablecer-admin correo@coopetrol.coop
+  ```
+
+  En QA: `docker compose -f docker-compose.qa.yml exec app python -m flask --app app restablecer-admin correo@coopetrol.coop`.
 
 El script crea una regla de firewall que bloquea el acceso remoto al puerto local (8547/8548),
 que es HTTP sin TLS; solo Tomcat, desde el propio servidor, debe llegar a él.

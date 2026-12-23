@@ -1,12 +1,21 @@
 {% extends "base.html" %}
 {% block title %}Propuesta #{{ proposal.id }} · COOPETROL{% endblock %}
-{% block top_actions %}<a class="header-button" href="{{ url_for('admin_dashboard', section='propuestas') }}">Volver al dashboard</a>{% endblock %}
+{% block top_actions %}<a class="header-button" href="{{ url_for('admin_proposals') }}">Todas las propuestas</a>{% include "_admin_barra.html" %}{% endblock %}
+{% macro ref_propuesta(row) -%}
+<a href="{{ url_for('admin_proposal_detail', proposal_id=row.id) }}">#{{ row.id }}</a> {{ row.nombre }} <span class="state-tag state-tag--{{ row.estado }}">{{ ESTADOS.get(row.estado, row.estado) }}</span>
+{%- endmacro %}
 {% block content %}
 <section class="page-section">
   <div class="shell detail-grid">
     <section class="light-card">
       <span class="card-kicker">PROPUESTA #{{ proposal.id }}</span><h2>{{ t.Persona }}</h2>
-      <dl class="detail-list"><dt>Cédula</dt><dd>{{ proposal.cedula }}</dd><dt>Nombre</dt><dd>{{ proposal.nombre }}</dd><dt>Fecha</dt><dd>{{ proposal.created_at.replace('T',' ') }}</dd></dl>
+      <dl class="detail-list">
+        <dt>Cédula</dt><dd>{{ proposal.cedula }}</dd>
+        <dt>Nombre</dt><dd>{{ proposal.nombre }}</dd>
+        <dt>Fecha</dt><dd>{{ proposal.created_at.replace('T',' ') }}</dd>
+        {% if proposal.modalidad_propuesta %}<dt>Modalidad</dt><dd>{{ proposal.modalidad_propuesta }}</dd>{% endif %}
+        {% if proposal.grupo_propuesta %}<dt>Grupo</dt><dd>{{ proposal.grupo_propuesta }}</dd>{% endif %}
+      </dl>
     </section>
     <section class="light-card">
       <span class="card-kicker">REFERENCIA</span><h2>Apartado seleccionado</h2>
@@ -14,6 +23,98 @@
     </section>
     <section class="light-card detail-span"><span class="card-kicker">TEXTO IDENTIFICADO</span><h2>Referencia del Estatuto</h2><p class="preserve-lines">{{ proposal.referencia_texto or 'Sin texto capturado.' }}</p></section>
     <section class="light-card detail-span"><span class="card-kicker">RECOMENDACIÓN</span><h2>Cambio propuesto</h2><p class="preserve-lines">{{ proposal.propuesta }}</p></section>
+    {% if proposal.justificacion %}
+    <section class="light-card detail-span"><span class="card-kicker">JUSTIFICACIÓN</span><h2>Por qué se propone</h2><p class="preserve-lines">{{ proposal.justificacion }}</p></section>
+    {% endif %}
+
+    <section class="light-card detail-span" id="estado">
+      <span class="card-kicker">ESTADO</span>
+      <h2><span class="state-tag state-tag--{{ proposal.estado }} state-tag--large">{{ ESTADOS.get(proposal.estado, proposal.estado) }}</span></h2>
+      <dl class="detail-list">
+        {% if proposal.estado_at %}
+        <dt>Observaciones</dt><dd class="preserve-lines">{{ proposal.estado_observacion }}</dd>
+        <dt>Decidido por</dt><dd>{{ proposal.estado_usuario }} · {{ proposal.estado_at.replace('T',' ') }}</dd>
+        {% else %}
+        <dt>Decisión</dt><dd>Aún no se ha registrado ninguna decisión.</dd>
+        {% endif %}
+        {% if unifica_con %}
+        <dt>Unificada con</dt><dd><ul class="link-list">{% for row in unifica_con %}<li>{{ ref_propuesta(row) }}</li>{% endfor %}</ul></dd>
+        {% endif %}
+        {% if unificadas_aqui %}
+        <dt>Unificadas en esta</dt><dd><ul class="link-list">{% for row in unificadas_aqui %}<li>{{ ref_propuesta(row) }}</li>{% endfor %}</ul></dd>
+        {% endif %}
+      </dl>
+    </section>
+
+    {% if historial %}
+    <section class="light-card detail-span">
+      <span class="card-kicker">HISTORIAL</span><h2>Decisiones registradas</h2>
+      <div class="table-wrap">
+        <table class="clean-table">
+          <thead><tr><th>Fecha</th><th>Estado</th><th>Observaciones</th><th>Usuario</th></tr></thead>
+          <tbody>
+          {% for item in historial %}
+            <tr>
+              <td>{{ item.created_at.replace('T',' ') }}</td>
+              <td><span class="state-tag state-tag--{{ item.estado }}">{{ ESTADOS.get(item.estado, item.estado) }}</span>{% if item.unifica_con %}<small>con {{ item.unifica_con }}</small>{% endif %}</td>
+              <td class="preserve-lines">{{ item.observacion }}</td>
+              <td>{{ item.usuario_nombre }}</td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+    {% endif %}
+
+    {% if relacionadas %}
+    <section class="light-card detail-span">
+      <span class="card-kicker">MISMO ARTÍCULO</span><h2>Otras propuestas sobre el artículo {{ proposal.articulo }}</h2>
+      <p>Útil para unificar: abra la propuesta para compararla y escriba su número en «Unifica con».</p>
+      <div class="table-wrap">
+        <table class="clean-table">
+          <thead><tr><th>ID</th><th>Nombre</th><th>Parágrafo</th><th>Numeral</th><th>Literal</th><th>Tipo</th><th>Estado</th></tr></thead>
+          <tbody>
+          {% for row in relacionadas %}
+            <tr><td><a href="{{ url_for('admin_proposal_detail', proposal_id=row.id) }}" target="_blank" rel="noopener">#{{ row.id }}</a></td><td>{{ row.nombre }}</td><td>{{ row.paragrafo or '—' }}</td><td>{{ row.numeral or '—' }}</td><td>{{ row.literal or '—' }}</td><td><span class="table-tag">{{ row.tipo_cambio }}</span></td><td><span class="state-tag state-tag--{{ row.estado }}">{{ ESTADOS.get(row.estado, row.estado) }}</span></td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+    {% endif %}
+
+    <section class="light-card detail-span decision-card" id="decision">
+      <span class="card-kicker">DECISIÓN</span>
+      <h2>{% if proposal.estado == 'pendiente' %}Registrar la decisión{% else %}Cambiar la decisión{% endif %}</h2>
+      {% if errores %}
+      <ul class="form-errors" role="alert">
+        {% for error in errores %}<li>{{ error }}</li>{% endfor %}
+      </ul>
+      {% endif %}
+      <form method="post" action="{{ url_for('admin_proposal_decide', proposal_id=proposal.id) }}#decision" class="simple-form">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+        {# Botón por defecto deshabilitado: Enter en un campo no registra ninguna decisión por accidente. #}
+        <button type="submit" disabled hidden aria-hidden="true" tabindex="-1"></button>
+        <label class="field">
+          <span>Observaciones <em class="required-mark">(obligatorio)</em></span>
+          <textarea name="observacion" rows="4" maxlength="{{ max_observacion }}" required>{{ form.observacion }}</textarea>
+        </label>
+        <label class="field">
+          <span>Unifica con <em class="optional-mark">(solo para «Unifica»)</em></span>
+          <input type="text" name="unifica_con" value="{{ form.unifica_con }}" maxlength="300" inputmode="numeric" placeholder="Número de la propuesta, p. ej. 150 (varias: 150, 162)">
+          <small>La propuesta #{{ proposal.id }} quedará unida a las que indique; el enlace se verá en ambas.</small>
+        </label>
+        <div class="decision-buttons">
+          <button class="btn decision-btn decision-btn--aceptada" type="submit" name="decision" value="aceptada">Acepta</button>
+          <button class="btn decision-btn decision-btn--rechazada" type="submit" name="decision" value="rechazada">Rechaza</button>
+          <button class="btn decision-btn decision-btn--unificada" type="submit" name="decision" value="unificada">Unifica</button>
+          {% if proposal.estado != 'pendiente' %}
+          <button class="btn btn--secondary decision-btn" type="submit" name="decision" value="pendiente">Volver a pendiente</button>
+          {% endif %}
+        </div>
+      </form>
+    </section>
   </div>
 </section>
 {% endblock %}

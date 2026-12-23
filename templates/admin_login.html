@@ -5,15 +5,20 @@
   <article class="light-card admin-login-card">
     <span class="card-kicker">ACCESO RESTRINGIDO</span>
     <h1>Panel de administración</h1>
-    <p>Gestione la base de {{ t.personas }}, el Estatuto y las recomendaciones recibidas.</p>
-    <form method="post" class="simple-form">
+    <p>Ingrese con su correo institucional y su contraseña.</p>
+    <form method="post" class="simple-form auth-form">
       <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
       <label class="field">
+        <span>Correo electrónico</span>
+        <input type="email" name="correo" value="{{ correo or '' }}" autocomplete="username" maxlength="254" required {% if not correo %}autofocus{% endif %}>
+      </label>
+      <label class="field">
         <span>Contraseña</span>
-        <input type="password" name="password" autocomplete="current-password" required autofocus>
+        <input type="password" name="password" autocomplete="current-password" maxlength="128" required {% if correo %}autofocus{% endif %}>
       </label>
       <button class="btn btn--primary btn--full" type="submit">Ingresar</button>
     </form>
+    <p class="auth-help"><a href="{{ url_for('admin_forgot') }}">¿Primer ingreso u olvidó su contraseña?</a></p>
   </article>
 </section>
 {% endblock %}

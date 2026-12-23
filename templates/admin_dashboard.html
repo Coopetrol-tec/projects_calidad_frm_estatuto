@@ -33,9 +33,14 @@
       <a class="admin-menu__item" href="{{ url_for('admin_export') }}">
         <span class="admin-menu__icon">↓</span><span>Exportar Excel</span>
       </a>
+      <a class="admin-menu__item" href="{{ url_for('admin_users') }}">
+        <span class="admin-menu__icon">☺</span><span>Usuarios</span>
+      </a>
     </nav>
 
     <div class="admin-sidebar__bottom">
+      {% set yo = admin_actual() %}
+      {% if yo %}<div class="admin-sidebar__user" title="{{ yo.correo }}"><strong>{{ yo.nombre }}</strong><small>{{ ROLES[yo.rol] }}</small></div>{% endif %}
       <a class="admin-menu__item admin-menu__item--soft" href="{{ url_for('index') }}" target="_blank" rel="noopener">
         <span class="admin-menu__icon">↗</span><span>Ver formulario</span>
       </a>
@@ -116,7 +121,7 @@
         {% if recent %}
         <div class="table-wrap">
           <table class="clean-table">
-            <thead><tr><th>ID</th><th>{{ t.Persona }}</th><th>Referencia</th><th>Tipo</th><th>Fecha</th></tr></thead>
+            <thead><tr><th>ID</th><th>{{ t.Persona }}</th><th>Referencia</th><th>Tipo</th><th>Estado</th><th>Fecha</th></tr></thead>
             <tbody>
             {% for row in recent %}
               <tr>
@@ -124,6 +129,7 @@
                 <td><strong>{{ row.nombre }}</strong><small>{{ row.cedula }}</small></td>
                 <td>{% if row.articulo %}Artículo {{ row.articulo }}{% else %}—{% endif %}{% if row.paragrafo %}<small>Parágrafo {{ row.paragrafo }}</small>{% endif %}</td>
                 <td><span class="table-tag">{{ row.tipo_cambio }}</span></td>
+                <td><span class="state-tag state-tag--{{ row.estado }}">{{ ESTADOS.get(row.estado, row.estado) }}</span></td>
                 <td>{{ row.created_at[:10] }}</td>
               </tr>
             {% endfor %}
@@ -310,7 +316,7 @@
         {% if dashboard_proposals %}
         <div class="table-wrap">
           <table class="clean-table" id="dashboardProposalsTable">
-            <thead><tr><th>ID</th><th>{{ t.Persona }}</th><th>Referencia</th><th>Tipo</th><th>Fecha</th></tr></thead>
+            <thead><tr><th>ID</th><th>{{ t.Persona }}</th><th>Referencia</th><th>Tipo</th><th>Estado</th><th>Fecha</th></tr></thead>
             <tbody>
             {% for row in dashboard_proposals %}
               <tr>
@@ -318,6 +324,7 @@
                 <td><strong>{{ row.nombre }}</strong><small>{{ row.cedula }}</small></td>
                 <td>{% if row.articulo %}Artículo {{ row.articulo }}{% else %}—{% endif %}{% if row.paragrafo %}<small>Parágrafo {{ row.paragrafo }}</small>{% endif %}</td>
                 <td><span class="table-tag">{{ row.tipo_cambio }}</span></td>
+                <td><span class="state-tag state-tag--{{ row.estado }}">{{ ESTADOS.get(row.estado, row.estado) }}</span></td>
                 <td>{{ row.created_at[:10] }}</td>
               </tr>
             {% endfor %}

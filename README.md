@@ -24,7 +24,12 @@ Esta versión está preparada para probarse de inmediato en Visual Studio Code c
 - Muestra la nota institucional de análisis por parte del Consejo de Administración.
 
 ### Vista administrativa
-- Panel independiente en `/admin`.
+- Panel independiente en `/admin`, con ingreso por **correo y contraseña** y dos perfiles:
+  - **Administrador**: acceso completo, incluida la sección **Usuarios**;
+  - **Comisión**: solo el módulo de **Propuestas** (consultar y decidir).
+- Primer ingreso y recuperación de contraseña con un enlace por correo (un solo uso, vence en 1 hora).
+- En cada propuesta: botones **Acepta**, **Rechaza** y **Unifica** con **Observaciones** obligatorias;
+  «Unifica» la une a otra(s) propuesta(s) por número. La decisión se puede cambiar y queda historial.
 - Dashboard liviano con **menú lateral izquierdo**.
 - Secciones independientes para:
   - Resumen;
@@ -36,8 +41,8 @@ Esta versión está preparada para probarse de inmediato en Visual Studio Code c
 - Indicadores de asociados, propuestas, participantes y usuarios con múltiples envíos.
 - Carga o reemplazo de la base de asociados.
 - Reemplazo del PDF del Estatuto y reprocesamiento de las zonas interactivas.
-- Consulta y búsqueda de propuestas.
-- Exportación del consolidado a Excel.
+- Consulta, búsqueda (también por número) y filtro de propuestas por estado.
+- Exportación del consolidado a Excel, con estado, observaciones, unificaciones e historial.
 
 ## 1. Instalación en Visual Studio Code
 
@@ -76,15 +81,29 @@ Administración:
 http://127.0.0.1:5000/admin
 ```
 
-## 2. Contraseña inicial del administrador
+## 2. Acceso al panel de administración
 
-En `.env.example` se incluye para pruebas locales:
+El panel no usa una contraseña compartida: cada persona entra con su correo y su contraseña.
 
-```env
-ADMIN_PASSWORD_HASH=<hash generado con Werkzeug>
-```
+- `ADMIN_INICIALES` (en el `.env` de cada servidor, **no** en el código: el repositorio es público)
+  lista los administradores que se crean al arrancar si su correo aún no existe:
 
-Después de copiar `.env.example` a `.env`, puede cambiar esa contraseña en el archivo `.env`.
+  ```env
+  ADMIN_INICIALES=Nombre Apellido <correo@coopetrol.coop>; Otra Persona <otra@coopetrol.coop>
+  ```
+
+- Cada uno crea su contraseña en `/admin` → **¿Primer ingreso u olvidó su contraseña?**: recibe un
+  enlace de un solo uso que vence en 1 hora. El enlace se arma con `PUBLIC_URL`, nunca con el
+  dominio que envía el navegador.
+- Los demás usuarios (Administrador o Comisión) se crean en **Usuarios**, dentro del panel.
+- Acceso de emergencia (sin correo, o si nadie puede entrar), desde la carpeta del proyecto o dentro
+  del contenedor:
+
+  ```powershell
+  python -m flask --app app restablecer-admin su-correo@coopetrol.coop
+  ```
+
+  Pide la contraseña nueva sin mostrarla y deja ese correo como Administrador activo.
 
 ## 3. Probar la validación de asociados
 
@@ -246,7 +265,7 @@ Para publicar en `https://sistemas.coopetrol.coop:8546/estatutos` consulte
 Para una prueba local SQLite es suficiente. Antes de publicar en producción se recomienda:
 
 - cambiar `SECRET_KEY`;
-- cambiar `ADMIN_PASSWORD`;
+- definir `PUBLIC_URL` y `ADMIN_INICIALES`;
 - usar HTTPS;
 - migrar a PostgreSQL;
 - proteger el panel administrativo con controles adicionales;

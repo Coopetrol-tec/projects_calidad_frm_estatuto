@@ -77,6 +77,11 @@ desplegar() {
     local origen="${2:-origin}"
     [[ -n "$ref" ]] || fallar "Indique el tag o commit a desplegar, p. ej.: deploy/qa.sh desplegar v1.1.1"
     [[ -f .env.qa ]] || fallar "No existe .env.qa en el servidor."
+    grep -qE '^PUBLIC_URL=https?://[^[:space:]]+' .env.qa \
+        || fallar "Falta PUBLIC_URL en .env.qa (p. ej. http://192.168.252.59:8546/estatutos): con ella se arman los enlaces de acceso al panel."
+    if ! grep -qE '^ADMIN_INICIALES=.+' .env.qa; then
+        echo "AVISO: .env.qa no tiene ADMIN_INICIALES; si la base no tiene administradores nadie podrá entrar al panel."
+    fi
     [[ -z "$(git status --porcelain --untracked-files=no)" ]] || fallar "Hay cambios locales sin commit en el servidor."
 
     local previa
