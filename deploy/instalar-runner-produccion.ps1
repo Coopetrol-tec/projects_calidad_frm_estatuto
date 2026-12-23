@@ -75,4 +75,8 @@ if ($LASTEXITCODE -ne 0) { Fallar "config.cmd falló (revise el token y la contr
 $servicio = Get-Service "actions.runner.*.estatutos-prod" -ErrorAction SilentlyContinue
 if (-not $servicio -or $servicio.Status -ne "Running") { Fallar "El servicio del runner no quedó en ejecución." }
 Write-Host "Servicio $($servicio.Name): $($servicio.Status)"
+
+# 4. Hook que rechaza cualquier trabajo distinto del despliegue de main (reinicia el servicio).
+& (Join-Path $PSScriptRoot "configurar-runner-produccion.ps1") -RunnerDir $RunnerDir
+if ($LASTEXITCODE -ne 0) { Fallar "No se pudo instalar el hook de validación del runner." }
 Info "Runner instalado. En GitHub (Settings → Actions → Runners) debe aparecer estatutos-prod como Idle."

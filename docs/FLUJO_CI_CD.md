@@ -7,12 +7,13 @@ Solo existen dos ramas:
 | Rama | Es | Se despliega en | Quién escribe |
 |---|---|---|---|
 | `main` | La versión estable, la única en producción | Producción (`https://sistemas.coopetrol.coop:8546/estatutos/`), con aprobación | Solo `Coopetrol-tec`, fusionando un PR desde `develop` |
-| `develop` | La versión en pruebas | QA (`http://192.168.252.59:8546/estatutos/`), automático | El equipo, con push directo |
+| `develop` | La versión en pruebas | QA (`http://192.168.252.59:8546/estatutos/`), automático | El equipo, por PR aprobado por `Coopetrol-tec`; `Coopetrol-tec` también con push directo |
 
-No se pueden crear otras ramas (lo impide una regla del repositorio).
+No se pueden crear otras ramas en el repositorio (lo impide una regla): los colaboradores proponen
+sus cambios desde un fork.
 
 ```text
-  equipo ── push ──► develop ──► Pruebas ──► Desplegar en QA (automático)
+  equipo ── PR (fork) ──► develop ──► Pruebas ──► Desplegar en QA (automático)
                         │
                         └── PR develop → main  (solo Coopetrol-tec puede fusionarlo)
                                  │
@@ -22,10 +23,14 @@ No se pueden crear otras ramas (lo impide una regla del repositorio).
 
 ## Trabajo diario
 
-1. Trabaje sobre `develop`: `git switch develop && git pull`.
-2. Haga commit y `git push`. GitHub Actions ejecuta las pruebas y, si pasan, despliega en QA.
-   El avance se ve en la pestaña **Actions** del repositorio.
-3. Si las pruebas fallan, no se despliega nada: corrija y vuelva a hacer push.
+1. Trabaje sobre `develop` actualizado.
+   - **Colaboradores**: en su fork, cree una rama desde `develop`, haga commit y abra un PR hacia
+     `develop` del repositorio. El CI ejecuta las pruebas en el PR; `Coopetrol-tec` lo revisa,
+     lo aprueba y lo fusiona.
+   - **`Coopetrol-tec`**: puede hacer commit y `git push` directo a `develop`.
+2. Cada cambio que llega a `develop` ejecuta las pruebas y, si pasan, se despliega en QA. El avance
+   se ve en la pestaña **Actions** del repositorio.
+3. Si las pruebas fallan, no se despliega nada: corrija y vuelva a enviar el cambio.
 
 ## Publicar una versión en producción
 
@@ -64,6 +69,8 @@ cuenta `Coopetrol-tec` en `https://github.com/Coopetrol-tec/projects_calidad_frm
 **Estado (2026-12-23):** configuración completa. Runners `estatutos-qa` y `estatutos-prod`
 instalados y `CICD_QA_ACTIVO` / `CICD_PRODUCCION_ACTIVO` en `true`: QA se despliega en cada push a
 `develop` y producción al fusionar en `main`, tras la aprobación de `Coopetrol-tec`.
+Versión 1.3.1: runner de QA aislado (`configurar-runner.sh` ejecutado). Falta en producción
+`deploy\configurar-runner-produccion.ps1` y `deploy\programar-respaldo.ps1`.
 
 ## 1. Opciones generales — *Settings → General*
 
@@ -78,6 +85,10 @@ instalados y `CICD_QA_ACTIVO` / `CICD_PRODUCCION_ACTIVO` en `true`: QA se despli
 - **Fork pull request workflows from outside collaborators**: *Require approval for all external
   contributors*. El repositorio es público y hay runners en servidores internos.
 - **Workflow permissions**: *Read repository contents and packages permissions*.
+- **Actions permissions**: *Allow Coopetrol-tec, and select non-Coopetrol-tec, actions and reusable
+  workflows*, con solo **Allow actions created by GitHub** marcado, y **Require actions to be pinned
+  to a full-length commit SHA**. El workflow usa únicamente `actions/checkout` y `actions/setup-python`,
+  fijadas por SHA; Dependabot propone las versiones nuevas.
 
 ## 3. Entornos — *Settings → Environments*
 
@@ -113,17 +124,35 @@ desactive temporalmente `main protegida` (*Enforcement status: Disabled*) y vuel
 
 **b) `develop protegida`**
 - *Target branches*: *Include by pattern* `develop`.
-- Reglas: **Restrict deletions**, **Block force pushes**.
+- *Bypass list*: **Repository admin**, modo **Always** (push directo del administrador).
+- Reglas: **Restrict deletions**, **Block force pushes**, **Require a pull request before merging**
+  (1 aprobación, **Dismiss stale approvals**, **Require review from Code Owners**; solo **Merge**)
+  y **Require status checks to pass** con `Pruebas`.
+
+Cada push a `develop` se despliega en QA con un runner interno: por eso solo llega a `develop` lo
+que aprueba el administrador. `.github/CODEOWNERS` exige además su revisión en todo cambio de CI/CD,
+scripts de despliegue, contenedores y dependencias.
 
 **c) `solo main y develop`**
-- *Target branches*: *Include all branches*; *Exclude by pattern* `main` y `develop`.
+- *Target branches*: *Include all branches*; *Exclude by pattern* `main`, `develop` y
+  `dependabot/**` (ramas de los PR de actualización de Dependabot; en una cuenta personal GitHub no
+  admite la app como excepción).
 - *Bypass list*: **Repository admin** (por si alguna vez se necesita una rama de emergencia).
 - Reglas: **Restrict creations**.
 
 ## 5. Colaboradores — *Settings → Collaborators*
 
-Invite a cada integrante (p. ej. Cristian) con rol **Write**. Con las reglas anteriores pueden
-hacer push a `develop` y abrir PR, pero no modificar `main`.
+Invite a cada integrante con rol **Write**. Con las reglas anteriores proponen cambios por PR
+hacia `develop` (desde su fork) y abren el PR de `develop` a `main`, pero no pueden modificar ninguna
+de las dos ramas sin la aprobación del administrador.
+
+## 5b. Seguridad del código — *Settings → Code security*
+
+Active **Secret scanning** con **Push protection** (rechaza un push que contenga una contraseña o
+token reconocible) y **Dependabot alerts**. Deje **sin** activar *Dependabot security updates*: sus
+PR siempre apuntan a `main`, que solo acepta PR desde `develop`. Las actualizaciones llegan por los
+PR hacia `develop` que programa `.github/dependabot.yml` (pip, acciones e imágenes Docker); ante una
+alerta urgente, actualice la dependencia en `develop` sin esperar el PR semanal.
 
 ## 6. Runners self-hosted
 
@@ -131,6 +160,12 @@ Los servidores están en la red interna; el runner solo abre conexiones saliente
 El token de registro se obtiene en *Settings → Actions → Runners → New self-hosted runner* (vence
 en una hora). Cada script descarga el runner (versión fija, con verificación del checksum), lo
 registra como servicio y comprueba antes de tocar nada que el servidor esté listo.
+
+Las condiciones `if` del workflow no bastan para proteger un runner: un PR puede modificar el
+workflow. Por eso cada runner tiene un **hook de inicio de trabajo** (variable
+`ACTIONS_RUNNER_HOOK_JOB_STARTED` en el `.env` del runner, script fuera de su carpeta) que, antes
+de ejecutar cualquier job, comprueba repositorio, evento `push`, rama, workflow `ci.yml` de esa rama
+y nombre del job. Si algo no coincide, el job falla en *Set up runner* sin ejecutar nada.
 
 ### 6.1 QA (Linux, servidor 192.168.252.59, usuario `pqrs`)
 
@@ -141,10 +176,23 @@ git checkout --detach FETCH_HEAD
 bash deploy/qa/instalar-runner.sh <TOKEN>     # pide la contraseña de sudo una vez
 ```
 
-Además del runner (`~/actions-runner-estatutos`), el script instala el permiso de despliegue:
-sudo sin contraseña solo para `/usr/local/sbin/estatutos-qa-deploy`, copia de root que el runner
-no puede modificar. Si `deploy/qa/estatutos-qa-deploy` cambia en el repositorio, reinstálelo:
-`sudo install -o root -g root -m 0755 deploy/qa/estatutos-qa-deploy /usr/local/sbin/estatutos-qa-deploy`.
+El runner queda en `/opt/actions-runner-estatutos` y corre con el usuario de sistema
+`estatutos-runner`, sin contraseña ni shell, **sin sudo y fuera del grupo docker**. Lo único que
+puede ejecutar con privilegios es `/usr/local/sbin/estatutos-qa-deploy` (copia de root), que recibe
+solo el SHA, trae ese commit **desde GitHub** (nunca de la carpeta del runner), comprueba que
+pertenece a `develop` y despliega con `deploy/qa.sh`. El hook es
+`/usr/local/sbin/estatutos-qa-validar-trabajo.sh` (el runner solo acepta hooks `.sh`, `.ps1` o `.js`).
+
+Si el runner ya estaba instalado (versión anterior: en `~/actions-runner-estatutos` con el usuario
+`pqrs`), o si cambian `deploy/qa/estatutos-qa-deploy` o `deploy/qa/estatutos-qa-validar-trabajo.sh`,
+ejecute con el clon actualizado y sin un despliegue en curso:
+
+```bash
+cd ~/estatutos-qa && sudo bash deploy/qa/configurar-runner.sh
+```
+
+Lo mueve, cambia el usuario del servicio, instala los dos scripts y el permiso de sudo; se puede
+repetir sin efectos adicionales y no pide un token nuevo.
 
 ### 6.2 Producción (Windows, PowerShell como Administrador)
 
@@ -159,6 +207,16 @@ la que tiene permisos de Docker y la deploy key (`.ssh\id_estatutos`) con la que
 servidor hace `git fetch`. Si esa contraseña cambia, actualícela también en el servicio
 `actions.runner.*.estatutos-prod`.
 
+El script instala también el hook (`C:\ProgramData\EstatutosRunner\validar-trabajo.ps1`, que solo
+los administradores pueden modificar). En un runner ya instalado, o si cambia
+`deploy\validar-trabajo-produccion.ps1`, ejecute sin un despliegue en curso:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy\configurar-runner-produccion.ps1
+```
+
+Antes de desplegar, el job comprueba además que el commit aprobado pertenece a `main` en GitHub.
+
 ## 7. Variables y activación — *Settings → Secrets and variables → Actions → Variables*
 
 | Variable | Valor |
@@ -169,10 +227,33 @@ servidor hace `git fetch`. Si esa contraseña cambia, actualícela también en e
 
 Mientras una variable no valga `true`, el job correspondiente se omite y el CI solo ejecuta pruebas.
 
+## 8. Respaldo diario cifrado de producción
+
+Además del respaldo previo a cada despliegue, una tarea programada respalda cada noche las bases de
+`/estatutos` y `/estatutos-empleados`, las cifra (AES-256 con autenticación HMAC), comprueba que se
+descifran y que `pg_restore` las lee, y copia el resultado a una carpeta **fuera del servidor**.
+Se conservan 30 días. En el servidor, PowerShell como Administrador:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File deploy\programar-respaldo.ps1 -Destino \\<servidor>\<carpeta>
+```
+
+- La tarea corre como SYSTEM: la carpeta de red debe dar escritura a la cuenta de equipo del
+  servidor; si no es posible, agregue `-Cuenta .\<usuario administrador>` (pide su contraseña).
+- La primera vez crea la clave en `C:\ProgramData\EstatutosRespaldo\clave.txt` (solo SYSTEM y
+  administradores). **Guarde una copia fuera del servidor** (gestor de contraseñas de TI): sin ella
+  los respaldos no se pueden restaurar.
+- Registro de cada ejecución: `C:\ProgramData\EstatutosRespaldo\logs`.
+- Para restaurar: `deploy\restaurar-respaldo.ps1 -Archivo <respaldo.dump.enc>` descifra y verifica
+  el archivo e indica el comando `pg_restore`; no modifica ninguna base por sí mismo.
+
 ## Seguridad
 
-- Los jobs que usan runners internos solo se ejecutan en `push` a `main`/`develop` del propio
-  repositorio, nunca en PR ni desde forks.
+- Los runners internos solo ejecutan el job de despliegue de `ci.yml` disparado por un `push` a su
+  rama en este repositorio: lo garantiza el hook de cada runner (sección 6), no solo el `if` del
+  workflow. Los PR desde forks de personas externas requieren además aprobación para ejecutarse.
+- El runner de QA no tiene sudo ni Docker; el de producción corre como administrador del servidor,
+  por lo que el hook y la aprobación del entorno `produccion` son sus controles principales.
 - Nunca suba `.env`, `.env.qa` ni `.env.production`: viven solo en cada servidor (`.gitignore`).
 - El repositorio es público: no incluya datos de asociados, contraseñas ni direcciones internas
   sensibles en el código, los issues o los logs del CI.

@@ -14,6 +14,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 COMPOSE=(docker compose -f docker-compose.qa.yml)
+REPO_URL="https://github.com/Coopetrol-tec/projects_calidad_frm_estatuto.git"
 IMAGEN="coopetrol/estatutos"
 URL="http://127.0.0.1:8546/estatutos/"
 ACTUAL_FILE=".qa_version_actual"
@@ -71,10 +72,10 @@ respaldar_base() {  # $1 = etiqueta para el nombre del archivo
 }
 
 desplegar() {
-    # $1 = tag o commit a desplegar; $2 = repositorio de origen (por defecto "origin";
-    # el CI pasa la carpeta de trabajo del runner, que ya tiene el commit validado).
+    # $1 = tag o commit a desplegar; $2 = repositorio de origen (por defecto GitHub: el
+    # "origin" del clon del servidor puede ser una copia local desactualizada).
     local ref="${1:-}"
-    local origen="${2:-origin}"
+    local origen="${2:-$REPO_URL}"
     [[ -n "$ref" ]] || fallar "Indique el tag o commit a desplegar, p. ej.: deploy/qa.sh desplegar v1.1.1"
     [[ -f .env.qa ]] || fallar "No existe .env.qa en el servidor."
     grep -qE '^PUBLIC_URL=https?://[^[:space:]]+' .env.qa \
@@ -92,7 +93,7 @@ desplegar() {
     info "Versión en ejecución: $previa"
 
     git fetch -q --tags "$origen"
-    git fetch -q "$origen" HEAD 2>/dev/null || true   # commit en HEAD del origen (carpeta del runner)
+    git fetch -q "$origen" develop main 2>/dev/null || true   # commits de las ramas aún sin tag
     git rev-parse -q --verify "${ref}^{commit}" >/dev/null || fallar "No existe el tag o commit $ref."
     git checkout -q --detach "$ref"
 

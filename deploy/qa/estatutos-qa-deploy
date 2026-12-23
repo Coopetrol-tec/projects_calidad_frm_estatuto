@@ -1,29 +1,37 @@
 #!/usr/bin/env bash
-# Punto de entrada del despliegue automático a QA (lo invoca GitHub Actions).
+# Despliegue de QA invocado por el runner de GitHub Actions:
+#   sudo -n /usr/local/sbin/estatutos-qa-deploy <SHA>
 #
-# Se instala UNA vez en el servidor de QA, como root y no editable por pqrs:
-#   sudo install -o root -g root -m 0755 deploy/qa/estatutos-qa-deploy /usr/local/sbin/estatutos-qa-deploy
-#   echo 'pqrs ALL=(root) NOPASSWD: /usr/local/sbin/estatutos-qa-deploy' | sudo tee /etc/sudoers.d/estatutos-qa
-#   sudo chmod 0440 /etc/sudoers.d/estatutos-qa && sudo visudo -c
-#
-# Uso (desde el workflow): sudo /usr/local/sbin/estatutos-qa-deploy <sha> <carpeta-del-runner>
+# Se instala como root (deploy/qa/configurar-runner.sh) y el runner solo puede ejecutarlo con
+# sudo, sin poder modificarlo. Su única entrada es el SHA: el código se trae siempre de GitHub
+# (nunca de la carpeta del runner) y solo se despliega si el commit pertenece a develop, rama
+# protegida a la que solo se llega por PR. Así, aunque alguien lograra ejecutar código en el
+# runner, no podría desplegar en QA un código distinto del aprobado en develop.
 set -euo pipefail
+umask 022
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export LC_ALL=C.UTF-8
 
 SHA="${1:-}"
-WORKSPACE="${2:-}"
+# $2 (carpeta del runner) lo enviaba la versión anterior del workflow: se acepta y se ignora.
+REPO_URL="https://github.com/Coopetrol-tec/projects_calidad_frm_estatuto.git"
+RAMA="develop"
 APP_DIR="/home/pqrs/estatutos-qa"
-RUNNER_WORK="/home/pqrs/actions-runner-estatutos/_work/"
 APP_USER="pqrs"
 
-[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "ERROR: commit inválido: $SHA" >&2; exit 2; }
-[[ "$WORKSPACE" == "$RUNNER_WORK"* && -d "$WORKSPACE/.git" ]] \
-    || { echo "ERROR: carpeta del runner no válida: $WORKSPACE" >&2; exit 2; }
+fallar() { echo "ERROR: $*" >&2; exit 1; }
+como_app() { sudo -u "$APP_USER" -H -- "$@"; }
 
-# El código se trae y se cambia como el usuario dueño de la carpeta (no como root), de modo
-# que se ejecute la versión de deploy/qa.sh que corresponde al commit validado.
-sudo -u "$APP_USER" git -C "$APP_DIR" fetch -q --tags "$WORKSPACE"
-sudo -u "$APP_USER" git -C "$APP_DIR" fetch -q "$WORKSPACE" HEAD
-sudo -u "$APP_USER" git -C "$APP_DIR" checkout -q --detach "$SHA"
+[[ "$(id -u)" == "0" ]] || fallar "Ejecútelo con sudo."
+[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || fallar "SHA inválido."
+[[ -d "$APP_DIR/.git" ]] || fallar "No existe el clon $APP_DIR."
+
+como_app git -C "$APP_DIR" fetch -q --no-recurse-submodules --tags "$REPO_URL" \
+    "+refs/heads/$RAMA:refs/remotes/github/$RAMA" \
+    || fallar "No se pudo traer $RAMA desde GitHub."
+como_app git -C "$APP_DIR" merge-base --is-ancestor "$SHA" "refs/remotes/github/$RAMA" 2>/dev/null \
+    || fallar "El commit $SHA no pertenece a $RAMA en GitHub: no se despliega."
+como_app git -C "$APP_DIR" checkout -q --detach "$SHA"
 
 cd "$APP_DIR"
-SUDO_USER="$APP_USER" exec ./deploy/qa.sh desplegar "$SHA" "$WORKSPACE"
+SUDO_USER="$APP_USER" exec ./deploy/qa.sh desplegar "$SHA" "$REPO_URL"

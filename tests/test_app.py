@@ -293,3 +293,117 @@ def test_rechaza_referencia_manipulada(app, base, referencia):
     }, headers={"X-Requested-With": "XMLHttpRequest"})
     assert r.status_code == 422
     assert any("La referencia seleccionada no es válida" in e for e in r.get_json()["errors"])
+
+
+# --- La referencia se valida contra el Estatuto procesado ---------------------
+
+def enviar(c, item, **cambios):
+    datos = {
+        "_csrf_token": CSRF, "tipo_cambio": "Modificación", "propuesta": "Propuesta de prueba",
+        "justificacion": "Justificación", "modalidad_propuesta": "Propuesta individual",
+        "pagina": str(item.get("page") or ""), "referencia_texto": "texto",
+        **{k: item.get(k) or "" for k in CAMPOS_REFERENCIA},
+    }
+    datos.update(cambios)
+    return c.post("/propuesta", data=datos, headers={"X-Requested-With": "XMLHttpRequest"})
+
+
+def total_propuestas(db):
+    return db.execute("SELECT COUNT(*) FROM proposals").fetchone()[0]
+
+
+@pytest.fixture
+def articulo_bloqueado(app, db):
+    """Un artículo sin parágrafo, numeral ni literal, bloqueado solo por su número (como la
+    regla del Artículo 1 que trae la base)."""
+    item = next(i for i in no_bloqueados(app)
+                if (i.get("articulo") or "").isdigit() and not i.get("paragrafo")
+                and not i.get("numeral") and not i.get("literal") and not i.get("continuation"))
+    regla = db.execute(
+        "INSERT INTO statute_restrictions (capitulo, articulo, paragrafo, numeral, literal, mensaje, active) "
+        "VALUES (NULL, ?, NULL, NULL, NULL, 'Bloqueado en prueba', 1)", (item["articulo"],)
+    ).lastrowid
+    db.commit()
+    yield item
+    db.execute("DELETE FROM statute_restrictions WHERE id = ?", (regla,))
+    db.commit()
+
+
+@pytest.mark.parametrize("variante", ["0{}", "{}.", "{} ", "{}a"])
+def test_variantes_de_un_articulo_bloqueado_no_lo_eluden(app, base, db, articulo_bloqueado, variante):
+    c = nuevo_cliente(app)
+    ingresar(c, "111", "2015-06-15")
+    antes = total_propuestas(db)
+    r = enviar(c, articulo_bloqueado, articulo=variante.format(articulo_bloqueado["articulo"]))
+    assert r.status_code == 422
+    errores = r.get_json()["errors"]
+    # " 5 " se recorta y vuelve a ser el artículo bloqueado; las demás no existen en el Estatuto.
+    assert any("no coincide con el Estatuto vigente" in e or e == "Bloqueado en prueba" for e in errores)
+    assert total_propuestas(db) == antes
+
+
+def test_articulo_bloqueado_se_rechaza_aunque_cambien_mayusculas(app, base, db, articulo_bloqueado):
+    c = nuevo_cliente(app)
+    ingresar(c, "111", "2015-06-15")
+    antes = total_propuestas(db)
+    r = enviar(c, articulo_bloqueado, capitulo=articulo_bloqueado["capitulo"].upper())
+    assert r.status_code == 422
+    assert "Bloqueado en prueba" in r.get_json()["errors"]
+    assert total_propuestas(db) == antes
+
+
+@pytest.mark.parametrize("cambios", [
+    {"articulo": "999"},
+    {"capitulo": "Capítulo inventado"},
+    {"literal": "zz"},
+])
+def test_rechaza_referencias_que_no_existen(app, base, db, referencia, cambios):
+    c = nuevo_cliente(app)
+    ingresar(c, "111", "2015-06-15")
+    antes = total_propuestas(db)
+    r = enviar(c, referencia, **cambios)
+    assert r.status_code == 422
+    assert any("no coincide con el Estatuto vigente" in e for e in r.get_json()["errors"])
+    assert total_propuestas(db) == antes
+
+
+def test_guarda_la_referencia_del_estatuto_y_no_la_del_navegador(app, base, db, referencia):
+    c = nuevo_cliente(app)
+    ingresar(c, "111", "2015-06-15")
+    r = enviar(c, referencia, capitulo=(referencia.get("capitulo") or "").upper(),
+               pagina="999", referencia_texto="Texto que no está en el Estatuto")
+    assert r.status_code == 200, r.get_data(as_text=True)
+    fila = db.execute(
+        "SELECT capitulo, articulo, pagina, referencia_texto FROM proposals WHERE id = ?",
+        (r.get_json()["proposal_id"],)).fetchone()
+    assert fila == (referencia.get("capitulo") or "", referencia.get("articulo") or "",
+                    referencia["page"], (referencia.get("snippet") or referencia.get("label"))[:4000])
+
+
+def test_continuacion_conserva_su_pagina_y_su_texto(app, base, db):
+    libres = no_bloqueados(app)
+    continuacion = next(i for i in libres if i.get("continuation"))
+    clave = tuple(continuacion.get(k) or "" for k in CAMPOS_REFERENCIA)
+    inicio = next(i for i in libres if not i.get("continuation")
+                  and tuple(i.get(k) or "" for k in CAMPOS_REFERENCIA) == clave)
+    c = nuevo_cliente(app)
+    ingresar(c, "111", "2015-06-15")
+    for item in (continuacion, inicio):
+        r = enviar(c, item)
+        assert r.status_code == 200, r.get_data(as_text=True)
+        fila = db.execute("SELECT pagina, referencia_texto FROM proposals WHERE id = ?",
+                          (r.get_json()["proposal_id"],)).fetchone()
+        assert fila == (item["page"], (item.get("snippet") or item.get("label"))[:4000])
+
+
+def test_resolver_referencia(app):
+    estructura = {"items": [
+        {"capitulo": "Cap I", "articulo": "5", "page": 4, "snippet": "inicio"},
+        {"capitulo": "Cap I", "articulo": "5", "page": 5, "snippet": "sigue", "continuation": True},
+    ]}
+    referencia = {"capitulo": " cap i ", "articulo": "5"}
+    assert app.resolve_statute_reference(estructura, referencia, "5")["snippet"] == "sigue"
+    assert app.resolve_statute_reference(estructura, referencia, "9")["snippet"] == "inicio"
+    assert app.resolve_statute_reference(estructura, {"capitulo": "Cap I", "articulo": "05"}) is None
+    assert app.resolve_statute_reference(estructura, {}) is None
+    assert app.resolve_statute_reference({"items": []}, referencia) is None

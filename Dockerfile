@@ -20,6 +20,8 @@ RUN useradd --create-home --uid 1000 appuser \
 USER appuser
 
 # Gunicorn recorta este prefijo de la URL, así Flask genera enlaces bajo /estatutos.
+# BEHIND_PROXY=true confía en X-Forwarded-For/Proto: solo vale si nadie alcanza el puerto 8000
+# sin pasar por el proxy (docker-compose.yml). docker-compose.qa.yml lo desactiva.
 ENV APP_ENV=production \
     SCRIPT_NAME=/estatutos \
     APPLICATION_ROOT=/estatutos \
@@ -33,4 +35,6 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
 
 # --preload: crea/migra el esquema una sola vez antes de lanzar los workers.
 # timeout amplio: reprocesar el PDF del Estatuto puede tardar.
-CMD ["gunicorn", "app:app", "--preload", "--bind", "0.0.0.0:8000", "--workers", "3", "--threads", "4", "--timeout", "180", "--access-logfile", "-", "--forwarded-allow-ips", "*"]
+# Gunicorn solo acepta X-Forwarded-Proto de 127.0.0.1 (variable FORWARDED_ALLOW_IPS para cambiarlo):
+# detrás de nginx el esquema lo resuelve ProxyFix (BEHIND_PROXY) y, sin proxy, nadie puede falsearlo.
+CMD ["gunicorn", "app:app", "--preload", "--bind", "0.0.0.0:8000", "--workers", "3", "--threads", "4", "--timeout", "180", "--access-logfile", "-"]

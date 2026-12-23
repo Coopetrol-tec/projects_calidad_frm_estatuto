@@ -1,0 +1,28 @@
+# Propone actualizaciones de dependencias como PR hacia develop (nunca directo a main).
+# Las alertas y correcciones de seguridad se activan en Settings → Code security.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+      day: monday
+      timezone: America/Bogota
+    open-pull-requests-limit: 5
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: monthly
+      timezone: America/Bogota
+    open-pull-requests-limit: 3
+
+  - package-ecosystem: docker
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: monthly
+      timezone: America/Bogota
+    open-pull-requests-limit: 2

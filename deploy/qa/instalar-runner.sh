@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Instala (una sola vez) el runner de GitHub Actions que despliega QA en cada push a develop.
+# Si el runner ya existe, no use este script: use deploy/qa/configurar-runner.sh.
 #
 # Uso, como pqrs en el servidor de QA, con el clon actualizado:
 #   cd ~/estatutos-qa
@@ -8,7 +9,8 @@
 #   bash deploy/qa/instalar-runner.sh <TOKEN>
 #
 # El token se genera en GitHub: Settings → Actions → Runners → New self-hosted runner
-# (vence en una hora). Pide la contraseña de sudo una vez.
+# (vence en una hora). Pide la contraseña de sudo una vez. El runner queda en
+# /opt/actions-runner-estatutos y corre con el usuario estatutos-runner, sin sudo ni docker.
 set -euo pipefail
 
 TOKEN="${1:-}"
@@ -17,7 +19,9 @@ RUNNER_VERSION="2.339.1"
 RUNNER_SHA256="54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f"
 APP_USER="pqrs"
 APP_DIR="/home/pqrs/estatutos-qa"
-RUNNER_DIR="/home/pqrs/actions-runner-estatutos"   # debe coincidir con RUNNER_WORK de estatutos-qa-deploy
+RUNNER_USER="estatutos-runner"
+RUNNER_HOME="/var/lib/estatutos-runner"
+RUNNER_DIR="/opt/actions-runner-estatutos"   # debe coincidir con configurar-runner.sh
 
 fallar() { echo "ERROR: $*" >&2; exit 1; }
 info() { echo "==> $*"; }
@@ -31,46 +35,42 @@ info() { echo "==> $*"; }
 [[ -f "$APP_DIR/.env.qa" ]] || fallar "No existe $APP_DIR/.env.qa."
 [[ -z "$(git -C "$APP_DIR" status --porcelain --untracked-files=no)" ]] \
     || fallar "Hay cambios locales sin commit en $APP_DIR: el despliegue automático los rechazaría."
-[[ ! -f "$RUNNER_DIR/.runner" ]] || fallar "Ya hay un runner configurado en $RUNNER_DIR."
+[[ ! -f "$RUNNER_DIR/.runner" ]] || fallar "Ya hay un runner configurado en $RUNNER_DIR (use configurar-runner.sh)."
+[[ ! -f "/home/pqrs/actions-runner-estatutos/.runner" ]] \
+    || fallar "Ya hay un runner en /home/pqrs/actions-runner-estatutos: use sudo bash deploy/qa/configurar-runner.sh."
 curl -fsS -o /dev/null --max-time 15 https://api.github.com \
     || fallar "El servidor no alcanza https://api.github.com: el runner necesita salida HTTPS hacia GitHub."
 sudo -v || fallar "Se necesita sudo para instalar el servicio y el permiso de despliegue."
 sudo docker info >/dev/null 2>&1 || fallar "Docker no responde."
 sudo docker compose version >/dev/null 2>&1 || fallar "Falta el plugin docker compose."
 
-# 2. Descargar y verificar el runner.
+# 2. Usuario dedicado (sin contraseña, sin shell, sin sudo ni docker).
+if ! id "$RUNNER_USER" >/dev/null 2>&1; then
+    info "Creando el usuario $RUNNER_USER"
+    sudo useradd --system --user-group --create-home --home-dir "$RUNNER_HOME" \
+        --shell /usr/sbin/nologin "$RUNNER_USER"
+fi
+
+# 3. Descargar y verificar el runner.
 info "Descargando el runner $RUNNER_VERSION"
-mkdir -p "$RUNNER_DIR"
-cd "$RUNNER_DIR"
-archivo="actions-runner-linux-x64-$RUNNER_VERSION.tar.gz"
-curl -fsSL -o "$archivo" "https://github.com/actions/runner/releases/download/v$RUNNER_VERSION/$archivo"
+archivo="$(mktemp -d)/actions-runner-linux-x64-$RUNNER_VERSION.tar.gz"
+curl -fsSL -o "$archivo" "https://github.com/actions/runner/releases/download/v$RUNNER_VERSION/$(basename "$archivo")"
 echo "$RUNNER_SHA256  $archivo" | sha256sum -c --quiet - || { rm -f "$archivo"; fallar "El checksum del runner no coincide."; }
-tar xzf "$archivo"
-rm -f "$archivo"
+sudo install -d -m 0750 "$RUNNER_DIR"
+sudo tar xzf "$archivo" -C "$RUNNER_DIR"
+sudo chown -R "$RUNNER_USER:$RUNNER_USER" "$RUNNER_DIR"
+rm -rf "$(dirname "$archivo")"
 
 # El runner (.NET) necesita libicu; installdependencies.sh la instala si falta.
 if ! ldconfig -p | grep -q libicu; then
     info "Instalando dependencias del runner"
-    sudo ./bin/installdependencies.sh
+    (cd "$RUNNER_DIR" && sudo ./bin/installdependencies.sh)
 fi
 
-# 3. Registrar el runner y dejarlo como servicio (arranca solo con el servidor).
+# 4. Registrar el runner con el usuario dedicado.
 info "Registrando el runner estatutos-qa"
-./config.sh --unattended --url "$REPO_URL" --token "$TOKEN" \
-    --name estatutos-qa --labels estatutos-qa --work _work
-sudo ./svc.sh install "$APP_USER"
-sudo ./svc.sh start
+(cd "$RUNNER_DIR" && sudo -u "$RUNNER_USER" ./config.sh --unattended --url "$REPO_URL" --token "$TOKEN" \
+    --name estatutos-qa --labels estatutos-qa --work _work)
 
-# 4. Permiso de despliegue: sudo sin contraseña SOLO para un script propiedad de root,
-#    que el runner no puede modificar.
-info "Instalando el permiso de despliegue"
-sudo install -o root -g root -m 0755 "$APP_DIR/deploy/qa/estatutos-qa-deploy" /usr/local/sbin/estatutos-qa-deploy
-regla="$(mktemp)"
-echo "$APP_USER ALL=(root) NOPASSWD: /usr/local/sbin/estatutos-qa-deploy" > "$regla"
-sudo visudo -cf "$regla" >/dev/null || { rm -f "$regla"; fallar "La regla de sudoers no es válida."; }
-sudo install -o root -g root -m 0440 "$regla" /etc/sudoers.d/estatutos-qa
-rm -f "$regla"
-sudo -n -l /usr/local/sbin/estatutos-qa-deploy >/dev/null || fallar "El permiso de despliegue no quedó activo."
-
-sudo ./svc.sh status | sed -n '1,6p'
-info "Runner instalado. En GitHub (Settings → Actions → Runners) debe aparecer estatutos-qa como Idle."
+# 5. Servicio, script de despliegue, hook de validación y permiso de sudo.
+sudo bash "$APP_DIR/deploy/qa/configurar-runner.sh"

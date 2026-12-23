@@ -4,6 +4,33 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 `coopetrol/estatutos:X.Y.Z`. Para volver a una versión anterior ver
 "Versiones y reversión" en `DESPLIEGUE_DOCKER.md`.
 
+## 1.3.1 — 2026-12-23
+
+- **Propuestas**: el servidor valida la referencia seleccionada contra el Estatuto procesado y
+  guarda el capítulo, artículo, parágrafo, numeral, literal, página y texto citado tal como están
+  en el Estatuto, no como los envía el navegador. Una referencia que no existe se rechaza con «La
+  referencia seleccionada no coincide con el Estatuto vigente» y los apartados no habilitados para
+  cambios se respetan siempre.
+- **Runner de QA aislado**: corre con el usuario de sistema `estatutos-runner`, sin sudo ni Docker,
+  en `/opt/actions-runner-estatutos`. El script de despliegue recibe solo el commit, lo trae de
+  GitHub y únicamente despliega commits de `develop`. En el servidor:
+  `sudo bash deploy/qa/configurar-runner.sh`.
+- **Runners de QA y producción**: un hook de inicio de trabajo solo admite el despliegue de `ci.yml`
+  disparado por un push a su rama; cualquier otro job falla sin ejecutarse. Producción:
+  `deploy\configurar-runner-produccion.ps1`. El despliegue a producción comprueba además que el
+  commit aprobado pertenece a `main`.
+- **Respaldo diario cifrado de producción** (`deploy\programar-respaldo.ps1`): cada noche respalda
+  las dos bases, las cifra (AES-256 + HMAC), comprueba que se pueden restaurar, las copia fuera del
+  servidor y conserva 30 días. `deploy\restaurar-respaldo.ps1` descifra y verifica un respaldo.
+- El respaldo previo a cada despliegue pasa la contraseña de PostgreSQL en `PGPASSWORD`, no en la
+  línea de comandos.
+- QA (publicado sin proxy): la aplicación deja de confiar en los encabezados `X-Forwarded-*`, y la
+  imagen Linux ya no los acepta de cualquier origen en gunicorn.
+- CI: acciones fijadas por SHA, pruebas de los hooks y del cifrado de respaldos, `CODEOWNERS` para
+  CI/CD, despliegue y dependencias, y Dependabot con PR hacia `develop`.
+- `docs/FLUJO_CI_CD.md`: PR obligatorio hacia `develop`, hooks de los runners, respaldo diario y
+  restauración.
+
 ## 1.3.0 — 2026-12-23
 
 - **Ingreso al panel con correo y contraseña**, en las dos instancias (asociados y empleados). Se

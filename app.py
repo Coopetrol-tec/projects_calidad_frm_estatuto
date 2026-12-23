@@ -1159,6 +1159,24 @@ def find_blocking_restriction(capitulo="", articulo="", paragrafo="", numeral=""
     return None
 
 
+def resolve_statute_reference(structure, reference, pagina=""):
+    """Ítem del Estatuto procesado que corresponde a la referencia, o None si no existe.
+
+    Un mismo apartado puede continuar en la página siguiente (dos ítems con la misma
+    referencia): se prefiere el de la página indicada y, si ninguno coincide, el primero."""
+    wanted = _ref_key(reference)
+    if not any(wanted):
+        return None
+    matches = [item for item in structure.get("items", []) if _ref_key(item) == wanted]
+    if not matches:
+        return None
+    pagina = str(pagina or "").strip()
+    for item in matches:
+        if str(item.get("page") or "") == pagina:
+            return item
+    return matches[0]
+
+
 ensure_feature_schema()
 ensure_admin_schema()
 seed_admin_users(parse_admin_iniciales(os.getenv("ADMIN_INICIALES")))
@@ -1285,12 +1303,30 @@ def proposal():
         grupo_propuesta = (request.form.get("grupo_propuesta") or "").strip()
 
         errors = []
-        if not any([capitulo, articulo, paragrafo, numeral, literal]):
+        reference = {"capitulo": capitulo, "articulo": articulo, "paragrafo": paragrafo,
+                     "numeral": numeral, "literal": literal}
+        if not any(reference.values()):
             errors.append("Seleccione en el Estatuto el apartado que desea ajustar.")
+        elif any(len(v) > MAX_CAMPO_REFERENCIA for v in reference.values()) or len(pagina_raw) > 5:
+            errors.append("La referencia seleccionada no es válida. Selecciónela nuevamente en el Estatuto.")
+        elif not structure.get("items"):
+            errors.append("El Estatuto no está disponible en este momento. Intente más tarde.")
         else:
-            blocked = find_blocking_restriction(capitulo, articulo, paragrafo, numeral, literal)
-            if blocked:
-                errors.append(blocked.get("mensaje") or "Este texto no está habilitado para cambios.")
+            item = resolve_statute_reference(structure, reference, pagina_raw)
+            if item is None:
+                errors.append("La referencia seleccionada no coincide con el Estatuto vigente. "
+                              "Selecciónela nuevamente en el Estatuto.")
+            else:
+                # Se guardan los valores del Estatuto, no los que envió el navegador: así la
+                # restricción se evalúa sobre la referencia real y la página y el texto citados
+                # no pueden alterarse.
+                capitulo, articulo, paragrafo, numeral, literal = (
+                    str(item.get(field) or "").strip() for field in REF_FIELDS)
+                pagina_raw = str(item.get("page") or "")
+                referencia_texto = str(item.get("snippet") or item.get("label") or "").strip()[:4000]
+                blocked = find_blocking_restriction(capitulo, articulo, paragrafo, numeral, literal)
+                if blocked:
+                    errors.append(blocked.get("mensaje") or "Este texto no está habilitado para cambios.")
         if tipo_cambio not in TIPOS_CAMBIO:
             errors.append("Seleccione el tipo de solicitud.")
         if len(propuesta_texto) < 10:
@@ -1306,9 +1342,6 @@ def proposal():
             grupo_propuesta = None
         if len(propuesta_texto) > MAX_PROPUESTA or len(justificacion) > MAX_PROPUESTA:
             errors.append(f"La propuesta y la justificación admiten máximo {MAX_PROPUESTA} caracteres cada una.")
-        if any(len(v) > MAX_CAMPO_REFERENCIA for v in (capitulo, articulo, paragrafo, numeral, literal)) \
-                or len(referencia_texto) > 4000 or len(pagina_raw) > 5:
-            errors.append("La referencia seleccionada no es válida. Selecciónela nuevamente en el Estatuto.")
 
         if errors:
             if is_ajax:
@@ -1829,11 +1862,7 @@ def admin_dashboard():
 
 def _structure_has_reference(structure, reference):
     """Comprueba que una restricción provenga realmente del Estatuto procesado."""
-    fields = ("capitulo", "articulo", "paragrafo", "numeral", "literal")
-    for item in structure.get("items", []):
-        if all(_ref_value(item.get(field)) == _ref_value(reference.get(field)) for field in fields):
-            return True
-    return False
+    return resolve_statute_reference(structure, reference) is not None
 
 
 @app.route("/admin/restricciones/guardar", methods=["POST"])
