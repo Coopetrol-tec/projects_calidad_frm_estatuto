@@ -4,6 +4,19 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 `coopetrol/estatutos:X.Y.Z`. Para volver a una versión anterior ver
 "Versiones y reversión" en `DESPLIEGUE_DOCKER.md`.
 
+## 1.2.2 — 2026-12-23
+
+- La aplicación no cambia respecto a la 1.2.1: esta versión solo toca el CI y la configuración
+  del repositorio.
+- CI: `actions/checkout` y `actions/setup-python` actualizadas a v7 (Node.js 24); las versiones
+  anteriores usaban Node.js 20, deprecado en GitHub Actions.
+- Repositorio en GitHub: `main` solo recibe cambios por PR desde `develop`, fusionados por
+  `Coopetrol-tec` y con las pruebas en verde (rulesets); no se pueden crear otras ramas. Entornos
+  `qa` y `produccion` (este con aprobación). Falta instalar los runners para activar el despliegue
+  automático: ver el estado en `docs/FLUJO_CI_CD.md`.
+- `docs/FLUJO_CI_CD.md`: no marcar "Automatically delete head branches", porque GitHub intentaría
+  borrar `develop` en cada fusión.
+
 ## 1.2.1 — 2026-12-04
 
 - Variable `AUDIENCIA` (`asociados` por defecto, `empleados` en `.env.empleados`): en la instancia de
