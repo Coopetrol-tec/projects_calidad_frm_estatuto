@@ -37,4 +37,6 @@ backups
 tests
 docs
 requirements-dev.txt
+requirements-dev.lock
+tests_pg
 backup

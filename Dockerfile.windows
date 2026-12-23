@@ -1,6 +1,7 @@
 # escape=`
 # Imagen para Docker Engine en Windows Server 2025 (contenedores Windows).
-FROM python:3.12-windowsservercore-ltsc2025
+# Imagen base fijada por digest (Dependabot propone las nuevas).
+FROM python:3.12-windowsservercore-ltsc2025@sha256:6625ad6377b3fd8081e580f67a743433aef29d02c63106f22345b4a9e877d210
 
 SHELL ["powershell", "-NoProfile", "-Command", "$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue';"]
 
@@ -11,14 +12,17 @@ ENV PYTHONDONTWRITEBYTECODE=1 `
 
 # PyMuPDF necesita el Visual C++ Runtime, que Windows Server Core no incluye.
 RUN Invoke-WebRequest https://aka.ms/vs/17/release/vc_redist.x64.exe -OutFile C:\vc_redist.x64.exe -UseBasicParsing; `
+    $firma = Get-AuthenticodeSignature C:\vc_redist.x64.exe; `
+    if ($firma.Status -ne 'Valid' -or $firma.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw 'vc_redist.x64.exe no tiene una firma válida de Microsoft' }; `
     Start-Process C:\vc_redist.x64.exe -ArgumentList '/install', '/quiet', '/norestart' -Wait; `
     Remove-Item C:\vc_redist.x64.exe; `
     if (-not (Test-Path C:\Windows\System32\msvcp140.dll)) { throw 'No se instaló el Visual C++ Runtime' }
 
 WORKDIR C:\app
 
-COPY requirements.txt .
-RUN pip install -r requirements.txt
+# Versiones exactas y verificadas por hash (requirements.lock se genera desde requirements.txt).
+COPY requirements.lock .
+RUN pip install --require-hashes --no-deps -r requirements.lock
 
 COPY . .
 

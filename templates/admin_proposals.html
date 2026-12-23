@@ -14,7 +14,7 @@
       </nav>
       <form method="get" class="search-form">
         {% if estado %}<input type="hidden" name="estado" value="{{ estado }}">{% endif %}
-        <input type="search" name="q" value="{{ q }}" placeholder="Buscar… (p. ej. 150, 48 o un nombre)">
+        <input type="search" name="q" value="{{ q }}" aria-label="Buscar propuestas" placeholder="Buscar… (p. ej. 150, 48 o un nombre)">
         <button class="btn btn--secondary" type="submit">Buscar</button>
       </form>
       <div class="table-wrap">

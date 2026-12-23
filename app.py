@@ -523,16 +523,17 @@ def migrate_statute_references(mapping, conn=None) -> dict:
     propia = conn is None
     conn = conn or _connect_database()
     try:
+        # Los nombres de tabla vienen de la lista fija de arriba, no de la petición.
         for tabla in totales:
             filas = _direct_execute(
-                conn, f"SELECT id, capitulo, articulo, paragrafo, numeral, literal FROM {tabla}"
+                conn, f"SELECT id, capitulo, articulo, paragrafo, numeral, literal FROM {tabla}"  # nosec B608
             ).fetchall()
             for fila in filas:
                 nuevos = mapping.get(_ref_key(fila))
                 if nuevos:
                     _direct_execute(
                         conn,
-                        f"UPDATE {tabla} SET capitulo = ?, articulo = ?, paragrafo = ?, numeral = ?, literal = ? WHERE id = ?",
+                        f"UPDATE {tabla} SET capitulo = ?, articulo = ?, paragrafo = ?, numeral = ?, literal = ? WHERE id = ?",  # nosec B608
                         (*nuevos, fila["id"]),
                     )
                     totales[tabla] += 1
@@ -758,7 +759,7 @@ def emitir_token_clave(user_id, motivo: str) -> str:
     return token
 
 
-_TOKEN_SQL = """
+_CONSULTA_ENLACE = """
     SELECT t.id AS token_id, t.user_id, t.motivo, t.expires_at, u.nombre, u.correo, u.activo
     FROM admin_password_tokens t JOIN admin_users u ON u.id = t.user_id
     WHERE {condicion} AND t.used_at IS NULL
@@ -774,13 +775,13 @@ def _token_si_vigente(row):
 def token_vigente(token: str):
     if not token or len(token) > 100:
         return None
-    return _token_si_vigente(fetchone(_TOKEN_SQL.format(condicion="t.token_hash = ?"), (_hash_token(token),)))
+    return _token_si_vigente(fetchone(_CONSULTA_ENLACE.format(condicion="t.token_hash = ?"), (_hash_token(token),)))
 
 
 def token_vigente_por_id(token_id):
     if not isinstance(token_id, int):
         return None
-    return _token_si_vigente(fetchone(_TOKEN_SQL.format(condicion="t.id = ?"), (token_id,)))
+    return _token_si_vigente(fetchone(_CONSULTA_ENLACE.format(condicion="t.id = ?"), (token_id,)))
 
 
 def enlace_clave(token: str) -> str:
@@ -1738,7 +1739,7 @@ def notify_registration_finished(cedula, proposal_ids):
         placeholders = ", ".join("?" for _ in proposal_ids)
         proposals = [
             dict(row) for row in fetchall(
-                "SELECT id, capitulo, articulo, paragrafo, numeral, literal, tipo_cambio, created_at "
+                "SELECT id, capitulo, articulo, paragrafo, numeral, literal, tipo_cambio, created_at "  # nosec B608
                 f"FROM proposals WHERE cedula = ? AND id IN ({placeholders}) ORDER BY id",
                 (cedula, *proposal_ids),
             )
@@ -2407,13 +2408,18 @@ def admin_load_statute():
     tmp_path = Path(tmp_name)
     try:
         uploaded.save(tmp_path)
-        with tmp_path.open("rb") as fh:
-            is_pdf = fh.read(5) == b"%PDF-"
+        contenido = tmp_path.read_bytes()
+        is_pdf = contenido[:5] == b"%PDF-"
         if is_pdf:
             import pymupdf
 
-            with pymupdf.open(tmp_path) as doc:
-                is_pdf = doc.page_count > 0 and not doc.needs_pass
+            # Desde memoria: si el PDF está dañado, PyMuPDF no deja el temporal abierto
+            # (en Windows impediría borrarlo).
+            try:
+                with pymupdf.open(stream=contenido, filetype="pdf") as doc:
+                    is_pdf = doc.page_count > 0 and not doc.needs_pass
+            except (RuntimeError, ValueError):
+                is_pdf = False
         if not is_pdf:
             flash("El archivo no es un PDF válido o está protegido con contraseña.", "error")
             return redirect(url_for("admin_dashboard", section="estatuto"))
@@ -2489,14 +2495,13 @@ def admin_proposals():
     if estado:
         condiciones.append("estado = ?")
         params.append(estado)
+    # condiciones solo contiene textos fijos con marcadores "?"; los valores van en params.
     where = f"WHERE {' AND '.join(condiciones)}" if condiciones else ""
-    rows = fetchall(
-        f"""
-        SELECT id, cedula, nombre, capitulo, articulo, paragrafo, tipo_cambio, estado, created_at
-        FROM proposals {where} ORDER BY id DESC
-        """,
-        tuple(params),
+    consulta = (
+        "SELECT id, cedula, nombre, capitulo, articulo, paragrafo, tipo_cambio, estado, created_at "
+        f"FROM proposals {where} ORDER BY id DESC"  # nosec B608
     )
+    rows = fetchall(consulta, tuple(params))
     conteo = {key: 0 for key in ESTADOS}
     for row in fetchall("SELECT estado, COUNT(*) AS total FROM proposals GROUP BY estado"):
         if row["estado"] in conteo:
@@ -2535,7 +2540,8 @@ def _validar_unificacion(proposal_id, texto):
     marcas = ", ".join("?" for _ in destinos)
     encontradas = {
         int(row["id"]): row["estado"]
-        for row in fetchall(f"SELECT id, estado FROM proposals WHERE id IN ({marcas})", tuple(destinos))
+        # Solo se interpolan marcadores "?"; los valores van como parámetros.
+        for row in fetchall(f"SELECT id, estado FROM proposals WHERE id IN ({marcas})", tuple(destinos))  # nosec B608
     }
     errores = []
     faltan = [f"#{d}" for d in destinos if d not in encontradas]

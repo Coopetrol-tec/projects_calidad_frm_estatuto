@@ -2,7 +2,49 @@
 
 Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen Docker
 `coopetrol/estatutos:X.Y.Z`. Para volver a una versión anterior ver
-"Versiones y reversión" en `DESPLIEGUE_DOCKER.md`.
+"Volver a una versión anterior" en `DESPLIEGUE_DOCKER.md`.
+
+## 1.4.0 — 2026-12-23
+
+- **Límites de intentos compartidos y persistentes**: los intentos fallidos de validación del
+  asociado, de ingreso al panel y de enlaces de acceso se cuentan en la base, igual en todos los
+  procesos y aunque se reinicie o se despliegue la aplicación. Cada bloqueo seguido dura más (hasta
+  2 horas para asociados y 1 hora por cuenta del panel) y el mensaje indica cuánto falta.
+- **Enlaces de contraseña del panel**: pedir un enlace nuevo ya no anula el que llegó antes; al usar
+  uno se anulan todos y se levanta el bloqueo por intentos fallidos de esa cuenta. El enlace lleva
+  el código en la parte final (`#t=…`), que el navegador no envía al servidor, así que no queda en
+  los registros de acceso. Los enlaces enviados con la versión anterior siguen sirviendo hasta que
+  vencen.
+- **Sesión del asociado en el servidor**: la cookie solo lleva un identificador aleatorio (ya no el
+  documento, el nombre ni la fecha de expedición), y al salir o finalizar la sesión deja de servir
+  aunque se conserve la cookie. Vence tras 30 minutos sin uso u 8 horas en total.
+- **Máximo 30 propuestas por persona y por día.**
+- **Pista de auditoría del panel**: cada acción (ingreso, usuarios, cargas, restricciones,
+  configuración, decisiones, exportación) queda en la tabla `admin_audit` con usuario, fecha e IP.
+  La tabla no admite cambios ni borrados.
+- Los formularios admiten hasta 512 KB (las cargas de la base y del Estatuto conservan su límite);
+  el modo de carga de la base se valida.
+- Correo: con usuario y contraseña SMTP se exige TLS o SSL, y los errores guardados enmascaran el
+  correo del destinatario.
+- Carga del Estatuto: un PDF dañado ya no produce un error en el servidor Windows.
+- Accesibilidad: mejor contraste de botones, textos secundarios y bordes de campos; etiquetas en las
+  búsquedas y enlace «Saltar al contenido».
+- **Dependencias fijadas**: las imágenes y el CI instalan desde `requirements.lock` y
+  `requirements-dev.lock` (versiones exactas con hash) y las imágenes base se fijan por digest. La
+  imagen de Windows verifica la firma del instalador de Visual C++. El primer despliegue puede
+  tardar más por la descarga de la imagen base de Windows.
+- **CI**: `pip-audit`, `bandit`, cobertura mínima del 75 % y pruebas contra PostgreSQL 16
+  (`tests_pg/`); comprueba que los `.lock` correspondan a `requirements*.txt`. Nuevas pruebas de
+  restricciones, carga del Estatuto, configuración y confirmaciones.
+- **Logs**: Docker rota los logs de los contenedores (5 × 10 MB) y, antes de reemplazar un
+  contenedor, se archivan 180 días (`C:\ProgramData\EstatutosLogs` en producción,
+  `/var/log/estatutos-qa` en QA).
+- Producción y empleados solo despliegan versiones que pertenecen a `main`.
+- `deploy\probar-restauracion.ps1`: restaura un respaldo diario en una base temporal, compara las
+  filas por tabla, la borra y deja un acta con tiempos.
+- Documentación: `README.md` y `DESPLIEGUE_DOCKER.md` reorganizados (arquitectura vigente,
+  operación y anexo con las variantes no vigentes); dependencias y revisiones del CI en
+  `docs/FLUJO_CI_CD.md`.
 
 ## 1.3.1 — 2026-12-23
 

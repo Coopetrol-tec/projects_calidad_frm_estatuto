@@ -29,6 +29,19 @@ jobs:
     name: Pruebas
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # PostgreSQL desechable para tests_pg (el motor de QA y producción).
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+        env:
+          POSTGRES_USER: pruebas
+          POSTGRES_PASSWORD: pruebas
+          POSTGRES_DB: estatutos_pruebas
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U pruebas -d estatutos_pruebas"
+          --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -38,10 +51,31 @@ jobs:
         with:
           python-version: '3.12'
           cache: pip
-          cache-dependency-path: requirements*.txt
+          cache-dependency-path: requirements*.lock
 
+      # Versiones exactas verificadas por hash: un paquete alterado en PyPI no se instala.
       - name: Instalar dependencias
-        run: pip install -r requirements-dev.txt
+        run: pip install --require-hashes -r requirements-dev.lock
+
+      - name: Los .lock corresponden a requirements*.txt
+        run: |
+          versiones() { grep -E '^[A-Za-z0-9]' "$1" | sed 's/ *\\$//' | sort; }
+          cp requirements.lock requirements-dev.lock "$RUNNER_TEMP"/
+          python -m uv pip compile --quiet --universal --python-version 3.12 --generate-hashes \
+            requirements.txt -o "$RUNNER_TEMP/requirements.lock"
+          python -m uv pip compile --quiet --universal --python-version 3.12 --generate-hashes \
+            requirements-dev.txt -c requirements.lock -o "$RUNNER_TEMP/requirements-dev.lock"
+          for f in requirements.lock requirements-dev.lock; do
+            if ! diff <(versiones "$f") <(versiones "$RUNNER_TEMP/$f"); then
+              echo "::error file=$f::No corresponde a su requirements*.txt. Regenérelo (ver docs/FLUJO_CI_CD.md)."; exit 1
+            fi
+          done
+
+      - name: Dependencias sin vulnerabilidades conocidas (pip-audit)
+        run: python -m pip_audit --disable-pip -r requirements.lock -r requirements-dev.lock
+
+      - name: Análisis estático de seguridad (bandit)
+        run: python -m bandit -q -r app.py notificaciones.py serve.py utils -ll
 
       - name: Compilar código Python
         run: python -m compileall -q app.py notificaciones.py seguridad.py serve.py utils
@@ -67,8 +101,13 @@ jobs:
       - name: Probar hooks de los runners y cifrado de respaldos
         run: pwsh -NoProfile -File tests/probar-despliegue.ps1
 
-      - name: Ejecutar pruebas
-        run: python -m pytest -q tests
+      - name: Ejecutar pruebas (cobertura mínima 75 %)
+        run: python -m pytest -q --cov=app --cov=notificaciones --cov=utils --cov-report=term --cov-fail-under=75 tests
+
+      - name: Ejecutar pruebas con PostgreSQL
+        env:
+          PRUEBAS_POSTGRES_URL: postgresql://pruebas:pruebas@localhost:5432/estatutos_pruebas
+        run: python -m pytest -q tests_pg
 
   version:
     name: Versión nueva

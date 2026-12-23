@@ -540,3 +540,18 @@ def test_la_carga_de_la_base_admite_archivos_grandes(app, admin, db):
     assert "Base actualizada: 25000" in html
     db.execute("DELETE FROM associates WHERE cedula LIKE '9000%' AND nombre LIKE 'Persona %'")
     db.commit()
+
+
+# --- Accesibilidad (UX-02, UX-03) ------------------------------------------------
+
+def test_enlace_saltar_al_contenido_y_busquedas_con_etiqueta(app, admin, base):
+    html = nuevo_cliente(app).get("/").get_data(as_text=True)
+    assert 'href="#contenido">Saltar al contenido</a>' in html and '<main id="contenido"' in html
+    c = nuevo_cliente(app)
+    ingresar(c, "111", "2015-06-15")
+    paginas = [c.get("/propuesta"), admin.get("/admin/dashboard"), admin.get("/admin/propuestas")]
+    import re
+    campos = [campo for pagina in paginas
+              for campo in re.findall(r'<input[^>]*type="search"[^>]*>', pagina.get_data(as_text=True))]
+    assert len(campos) == 4
+    assert all("aria-label=" in campo for campo in campos), campos

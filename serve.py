@@ -33,7 +33,8 @@ from app import app  # noqa: E402
 if __name__ == "__main__":
     serve(
         app,
-        host="0.0.0.0",
+        # Dentro del contenedor: el puerto solo se publica hacia el proxy (Tomcat) del servidor.
+        host="0.0.0.0",  # nosec B104
         port=int(os.getenv("PORT") or 8000),
         url_prefix=os.getenv("URL_PREFIX") or "",
         threads=int(os.getenv("WAITRESS_THREADS") or 8),

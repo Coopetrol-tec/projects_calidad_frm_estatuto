@@ -1,87 +1,70 @@
 # Formulario de recomendaciones al Estatuto - COOPETROL
 
-Aplicación web local en **Python + Flask** para que los asociados de COOPETROL consulten el Estatuto y registren recomendaciones de modificación, adición o eliminación.
+Aplicación web en **Python + Flask** para que los asociados (y, en una instancia aparte, los
+empleados) de COOPETROL consulten el Estatuto y registren propuestas de modificación, adición o
+eliminación, y para que la Comisión las revise.
 
-Esta versión está preparada para probarse de inmediato en Visual Studio Code con **SQLite**, sin necesidad de instalar ni configurar PostgreSQL.
+| Entorno | Dónde | Base de datos |
+|---|---|---|
+| Producción | Windows Server, contenedores Windows detrás de Tomcat: `/estatutos` y `/estatutos-empleados` | PostgreSQL 16 |
+| QA | Servidor Linux con Docker Compose | PostgreSQL 16 |
+| Desarrollo local y pruebas | Su equipo | SQLite (sin instalar nada más) |
 
-## Funcionalidades incluidas
+Despliegue y operación: [DESPLIEGUE_DOCKER.md](DESPLIEGUE_DOCKER.md). Ramas y CI/CD:
+[docs/FLUJO_CI_CD.md](docs/FLUJO_CI_CD.md). Historial: [CHANGELOG.md](CHANGELOG.md).
+
+## Funcionalidades
 
 ### Vista del asociado
-- Validación de asociado por número de cédula.
-- Base de cédulas cargable por el administrador desde CSV o Excel.
-- Si la cédula no está en la base, informa que no figura como asociado y muestra el enlace a admisión en línea.
+- Validación con número de documento y fecha de expedición contra la base cargada por el
+  administrador. La respuesta es la misma si el documento no existe o la fecha no coincide.
 - Autorización de tratamiento de datos personales con enlace configurable.
-- Estatuto 2023 incluido en el proyecto.
-- Visor interactivo del Estatuto dentro del formulario.
-- El asociado puede **hacer clic directamente sobre un apartado del documento** y la aplicación precarga automáticamente la referencia detectada.
-- Búsqueda por artículo o palabras del Estatuto.
-- Formulario simplificado con solamente:
-  - nombres y apellidos;
-  - tipo de solicitud;
-  - propuesta de ajuste.
-- Permite múltiples recomendaciones por el mismo asociado.
-- Informa cuántas recomendaciones ya tiene registradas la cédula.
-- Muestra la nota institucional de análisis por parte del Consejo de Administración.
+- Visor interactivo del Estatuto: al hacer clic en un capítulo, artículo, parágrafo, numeral o
+  literal se precarga la referencia. Búsqueda por artículo o palabras.
+- Propuesta con tipo de solicitud, texto propuesto, justificación y modalidad (individual o de
+  grupo). La referencia se valida contra el Estatuto vigente y respeta los textos bloqueados.
+- Varias propuestas por persona (máximo 30 por día) y correo de confirmación al finalizar.
 
-### Vista administrativa
-- Panel independiente en `/admin`, con ingreso por **correo y contraseña** y dos perfiles:
+### Panel administrativo (`/admin`)
+- Ingreso con **correo y contraseña**, dos perfiles:
   - **Administrador**: acceso completo, incluida la sección **Usuarios**;
-  - **Comisión**: solo el módulo de **Propuestas** (consultar y decidir).
+  - **Comisión**: solo **Propuestas** (consultar y decidir).
 - Primer ingreso y recuperación de contraseña con un enlace por correo (un solo uso, vence en 1 hora).
-- En cada propuesta: botones **Acepta**, **Rechaza** y **Unifica** con **Observaciones** obligatorias;
-  «Unifica» la une a otra(s) propuesta(s) por número. La decisión se puede cambiar y queda historial.
-- Dashboard liviano con **menú lateral izquierdo**.
-- Secciones independientes para:
-  - Resumen;
-  - Base de asociados;
-  - Estatuto;
-  - Configuración;
-  - Propuestas;
-  - Exportación a Excel.
-- Indicadores de asociados, propuestas, participantes y usuarios con múltiples envíos.
-- Carga o reemplazo de la base de asociados.
-- Reemplazo del PDF del Estatuto y reprocesamiento de las zonas interactivas.
-- Consulta, búsqueda (también por número) y filtro de propuestas por estado.
-- Exportación del consolidado a Excel, con estado, observaciones, unificaciones e historial.
+- Decisiones **Acepta**, **Rechaza** y **Unifica** con observaciones obligatorias e historial.
+- Carga de la base de asociados, reemplazo del PDF del Estatuto, textos no editables, configuración.
+- Búsqueda y filtro de propuestas, y exportación a Excel con estado, observaciones e historial.
+- Cada acción queda en la tabla `admin_audit` (usuario, fecha, IP), que no admite cambios ni borrados.
 
-## 1. Instalación en Visual Studio Code
-
-Abra la carpeta `Formulario_estatuto_coopetrol` en Visual Studio Code.
-
-En VS Code seleccione **Terminal > New Terminal**.
-
-### Windows PowerShell
+## 1. Desarrollo local (Visual Studio Code, Windows)
 
 ```powershell
-py -m venv .venv
+py -3.12 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-pip install -r requirements.txt
+pip install --require-hashes -r requirements-dev.lock
 Copy-Item .env.example .env
 python app.py
 ```
 
-Si ya tiene `.venv`, solo active el entorno y ejecute:
+La aplicación queda en `http://127.0.0.1:5000` y el panel en `http://127.0.0.1:5000/admin`.
+Con `DB_ENGINE=sqlite` (valor del `.env.example`) crea sola `instance/app.db`.
+
+## 2. Pruebas
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-python app.py
+python -m pytest -q tests                      # SQLite; no necesita nada más
 ```
 
-La aplicación quedará disponible en:
+`tests_pg/` repite los flujos que dependen del motor contra PostgreSQL, el de QA y producción. Use
+una base **desechable**:
 
-```text
-http://127.0.0.1:5000
+```powershell
+$env:PRUEBAS_POSTGRES_URL = "postgresql://usuario@127.0.0.1:5432/base_de_pruebas"
+python -m pytest -q tests_pg
 ```
 
-Administración:
+El CI ejecuta las dos, con cobertura mínima del 75 %, además de `bandit` y `pip-audit`.
 
-```text
-http://127.0.0.1:5000/admin
-```
-
-## 2. Acceso al panel de administración
+## 3. Acceso al panel
 
 El panel no usa una contraseña compartida: cada persona entra con su correo y su contraseña.
 
@@ -92,12 +75,11 @@ El panel no usa una contraseña compartida: cada persona entra con su correo y s
   ADMIN_INICIALES=Nombre Apellido <correo@coopetrol.coop>; Otra Persona <otra@coopetrol.coop>
   ```
 
-- Cada uno crea su contraseña en `/admin` → **¿Primer ingreso u olvidó su contraseña?**: recibe un
-  enlace de un solo uso que vence en 1 hora. El enlace se arma con `PUBLIC_URL`, nunca con el
-  dominio que envía el navegador.
+- Cada uno crea su contraseña en `/admin` → **¿Primer ingreso u olvidó su contraseña?**. El enlace
+  se arma con `PUBLIC_URL`, nunca con el dominio que envía el navegador. En local, sin servidor de
+  correo, use el acceso de emergencia.
 - Los demás usuarios (Administrador o Comisión) se crean en **Usuarios**, dentro del panel.
-- Acceso de emergencia (sin correo, o si nadie puede entrar), desde la carpeta del proyecto o dentro
-  del contenedor:
+- Acceso de emergencia (sin correo, o si nadie puede entrar):
 
   ```powershell
   python -m flask --app app restablecer-admin su-correo@coopetrol.coop
@@ -105,173 +87,50 @@ El panel no usa una contraseña compartida: cada persona entra con su correo y s
 
   Pide la contraseña nueva sin mostrarla y deja ese correo como Administrador activo.
 
-## 3. Probar la validación de asociados
+## 4. Base de asociados
 
-El proyecto incluye:
+Archivos `.csv`, `.xlsx` o `.xlsm` con las columnas `cedula`, `nombre` y `fecha_expedicion`, y
+`correo` opcional (para la confirmación por correo). Ejemplo con datos ficticios:
+`plantillas/base_asociados_ejemplo.csv`.
 
-```text
-plantillas/base_asociados_ejemplo.csv
-```
+1. Entre a `/admin` y abra **Base de asociados**.
+2. Cargue el archivo y elija **Reemplazar la base vigente** o **Agregar a la base actual**.
+3. Valide en el formulario público con un documento y su fecha de expedición.
 
-Contiene estas cédulas de prueba:
+Las cédulas se normalizan (sin puntos, espacios ni guiones) y los duplicados se unifican.
 
-```text
-100000001
-100000002
-100000003
-```
+## 5. Estatuto interactivo
 
-Para cargarlas:
+El proyecto incluye `data/estatuto.pdf` con su estructura (`data/estatuto_structure.json`) y las
+imágenes del visor. Al reemplazar el Estatuto desde el panel, la aplicación procesa el PDF de nuevo
+con PyMuPDF y conserva las propuestas y restricciones existentes sobre la nueva estructura.
 
-1. Entre a `/admin`.
-2. Use la contraseña configurada.
-3. Abra **Base de asociados** en el menú izquierdo.
-4. Cargue `plantillas/base_asociados_ejemplo.csv`.
-5. Seleccione **Reemplazar la base vigente**.
-6. Regrese al formulario público y valide con `100000001`.
+## 6. Dependencias
 
-## 4. Estatuto interactivo
-
-El proyecto ya incluye:
-
-```text
-data/estatuto.pdf
-```
-
-También se incluyen las imágenes y la estructura generadas para el visor interactivo.
-
-El procesamiento actual detecta los **100 artículos** del Estatuto y genera zonas seleccionables para capítulos, artículos, parágrafos, numerales y literales cuando la diagramación del PDF permite identificarlos.
-
-Cuando el administrador reemplaza el Estatuto, la aplicación procesa nuevamente el PDF con PyMuPDF.
-
-## 5. Base de datos
-
-### Para las pruebas actuales: SQLite
-
-Mantenga en `.env`:
-
-```env
-DB_ENGINE=sqlite
-```
-
-La aplicación creará automáticamente:
-
-```text
-instance/app.db
-```
-
-No necesita instalar PostgreSQL para probar el sistema.
-
-### PostgreSQL más adelante
-
-La aplicación ya deja preparado el cambio de motor. Cuando quiera retomar la migración, puede instalar el driver:
-
-```powershell
-pip install "psycopg[binary]>=3.2,<4"
-```
-
-Y configurar por ejemplo:
-
-```env
-DB_ENGINE=postgres
-DATABASE_URL=postgresql://usuario:clave@localhost:5432/formulario_estatuto
-```
-
-Mientras `DB_ENGINE=sqlite`, la aplicación utilizará SQLite aunque exista una `DATABASE_URL` antigua en el archivo `.env`.
-
-## 6. Formato de la base de asociados
-
-Se aceptan:
-
-```text
-.csv
-.xlsx
-.xlsm
-```
-
-El formato recomendado es una única columna:
-
-| cedula |
-|---|
-| 123456789 |
-| 987654321 |
-
-También se admite un archivo con una única columna aunque no tenga encabezado.
-
-La aplicación elimina puntos, espacios y guiones de las cédulas y evita duplicados.
+`requirements.txt` (aplicación) y `requirements-dev.txt` (pruebas y revisiones) declaran los rangos
+permitidos. Las imágenes y el CI instalan desde `requirements.lock` y `requirements-dev.lock`:
+versiones exactas verificadas por hash, válidas en Linux y Windows. Tras cambiar un `.txt`,
+regenere los dos `.lock` (comandos en [docs/FLUJO_CI_CD.md](docs/FLUJO_CI_CD.md#dependencias)); el
+CI falla si no corresponden.
 
 ## 7. Archivos principales
 
 ```text
-Formulario_estatuto_coopetrol/
-├── app.py
-├── requirements.txt
-├── .env.example
-├── README.md
-├── data/
-│   ├── estatuto.pdf
-│   └── estatuto_structure.json
-├── instance/
-├── plantillas/
-│   └── base_asociados_ejemplo.csv
-├── static/
-│   ├── css/
-│   │   └── styles.css
-│   ├── generated/
-│   │   └── pages/
-│   ├── img/
-│   │   └── coopetrol-logo.png
-│   └── js/
-│       ├── admin.js
-│       └── proposal.js
-├── templates/
-│   ├── base.html
-│   ├── index.html
-│   ├── proposal.html
-│   ├── not_member.html
-│   ├── thanks.html
-│   ├── admin_login.html
-│   ├── admin_dashboard.html
-│   ├── admin_proposals.html
-│   └── admin_proposal_detail.html
-└── utils/
-    ├── __init__.py
-    └── statute_parser.py
+app.py                  aplicación Flask (rutas, seguridad, base de datos)
+notificaciones.py       correos de confirmación y de acceso al panel
+serve.py                arranque con Waitress (contenedor Windows)
+utils/statute_parser.py procesamiento del PDF del Estatuto
+templates/, static/     vistas, estilos y JavaScript
+data/                   Estatuto incluido (PDF y estructura)
+plantillas/             ejemplo de base de asociados
+deploy/                 scripts de despliegue, respaldo y runners
+tests/, tests_pg/       pruebas automáticas (SQLite y PostgreSQL)
+Dockerfile*, docker-compose*.yml   imágenes Linux/Windows y Compose de QA
 ```
 
-## 8. Si aparece un error con PyMuPDF
+## 8. Seguridad y datos personales
 
-La aplicación usa ahora:
-
-```python
-import pymupdf
-```
-
-No utiliza `import fitz`, evitando el aviso de API obsoleta que aparece en versiones recientes de PyMuPDF.
-
-Compruebe la instalación con:
-
-```powershell
-python -c "import pymupdf; print(pymupdf.__version__)"
-```
-
-## 9. Despliegue en servidor (Docker)
-
-Para publicar en `https://sistemas.coopetrol.coop:8546/estatutos` consulte
-[DESPLIEGUE_DOCKER.md](DESPLIEGUE_DOCKER.md).
-
-## 10. Recomendaciones antes de publicar
-
-Para una prueba local SQLite es suficiente. Antes de publicar en producción se recomienda:
-
-- cambiar `SECRET_KEY`;
-- definir `PUBLIC_URL` y `ADMIN_INICIALES`;
-- usar HTTPS;
-- migrar a PostgreSQL;
-- proteger el panel administrativo con controles adicionales;
-- establecer una política institucional de respaldo y retención de datos.
-
-## Flujo de trabajo y despliegue
-
-Ramas `main` (producción) y `develop` (QA) con CI/CD automático: ver [docs/FLUJO_CI_CD.md](docs/FLUJO_CI_CD.md).
-Historial de versiones: [CHANGELOG.md](CHANGELOG.md).
+- No suba archivos `.env*` ni bases de datos: viven solo en cada servidor.
+- No incluya datos reales de asociados, contraseñas ni nombres de administradores en el código,
+  los issues, los PR ni los logs del CI: el repositorio es público.
+- La sesión del asociado se guarda en el servidor: la cookie no lleva su documento, nombre ni fecha.
