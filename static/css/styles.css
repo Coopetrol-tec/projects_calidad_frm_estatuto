@@ -1,10 +1,11 @@
 :root {
-  --green: #0a8f3d;
+  /* Contraste WCAG 2.2 AA: blanco sobre --green 4,9:1; --muted sobre --bg 5,2:1; bordes 3,4:1. */
+  --green: #088237;
   --green-dark: #087131;
   --green-soft: #edf8f1;
   --yellow: #f2b72d;
   --ink: #193128;
-  --muted: #66766f;
+  --muted: #5b6a63;
   --line: #dfe7e2;
   --panel: #ffffff;
   --bg: #f3f6f4;
@@ -15,6 +16,21 @@
 }
 
 * { box-sizing: border-box; }
+
+/* "Saltar al contenido": oculto hasta que recibe el foco con el teclado. */
+.skip-link {
+  position: absolute;
+  left: 12px;
+  top: -60px;
+  z-index: 1000;
+  background: var(--ink);
+  color: #fff;
+  padding: 10px 16px;
+  border-radius: 10px;
+  font-weight: 700;
+}
+.skip-link:focus { top: 12px; }
+main:focus { outline: none; }
 html { scroll-behavior: smooth; }
 body {
   margin: 0;
@@ -166,7 +182,7 @@ img { display: block; max-width: 100%; }
 .field small { color: var(--muted); font-size: .88rem; }
 input, select, textarea {
   width: 100%;
-  border: 1px solid #cfd9d3;
+  border: 1px solid #7f8f87;
   border-radius: 13px;
   background: #fff;
   color: var(--ink);

@@ -3,10 +3,19 @@
 # URL: http://192.168.252.59:8546/estatutos/  (solo red interna, sin TLS)
 name: estatutos-qa
 
+# Docker rota los logs de cada contenedor (5 archivos de 10 MB). Antes de reemplazar el
+# contenedor de la aplicación, deploy/qa.sh archiva sus logs en /var/log/estatutos-qa (180 días).
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   db:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
     restart: unless-stopped
+    logging: *logging
     env_file: .env.qa
     environment:
       TZ: America/Bogota
@@ -24,6 +33,7 @@ services:
     # para poder volver a la anterior sin reconstruir. Use deploy/qa.sh.
     image: coopetrol/estatutos:${APP_VERSION:-qa}
     restart: unless-stopped
+    logging: *logging
     env_file: .env.qa
     environment:
       # QA se publica directo en el puerto 8546, sin proxy delante: si la app confiara en

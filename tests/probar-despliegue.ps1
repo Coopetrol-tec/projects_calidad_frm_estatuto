@@ -98,6 +98,11 @@ Ok ($c.Url -eq "postgres://usr@host/db" -and $c.Clave -eq "a:b") "conexión: cla
 $c = Get-ConexionPg "postgresql://host:5432/db"
 Ok ($c.Url -eq "postgresql://host:5432/db" -and $c.Clave -eq "") "conexión: sin usuario"
 Ok (Rechaza { Get-ConexionPg "mysql://u:p@h/d" } "formato") "conexión: otro motor se rechaza"
+$d = Get-DestinoPg "postgresql://usr:p%40ss@172.26.144.1:5433/estatutos?sslmode=disable"
+Ok ($d.Servidor -eq "172.26.144.1" -and $d.Puerto -eq 5433 -and $d.Base -eq "estatutos") "destino: servidor, puerto y base"
+$d = Get-DestinoPg "postgres://usr:a:b@host/db_emp"
+Ok ($d.Servidor -eq "host" -and $d.Puerto -eq 5432 -and $d.Base -eq "db_emp") "destino: puerto por defecto"
+Ok (Rechaza { Get-DestinoPg "postgresql://host:5432" } "formato") "destino: sin base se rechaza"
 
 Remove-Item $tmp -Recurse -Force
 Write-Host "Fallos: $script:fallos"

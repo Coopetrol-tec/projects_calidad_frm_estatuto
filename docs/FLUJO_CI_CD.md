@@ -32,6 +32,40 @@ sus cambios desde un fork.
    se ve en la pestaña **Actions** del repositorio.
 3. Si las pruebas fallan, no se despliega nada: corrija y vuelva a enviar el cambio.
 
+El job **Pruebas** (obligatorio para fusionar en `develop` y en `main`) comprueba:
+
+| Paso | Falla si |
+|---|---|
+| Instalar dependencias | un paquete no coincide con el hash de `requirements-dev.lock` |
+| Los `.lock` corresponden a `requirements*.txt` | se cambió un `.txt` sin regenerar su `.lock` |
+| `pip-audit` | alguna dependencia fijada tiene una vulnerabilidad conocida |
+| `bandit` | hay un hallazgo de seguridad de severidad media o alta en el código |
+| Scripts de despliegue | un `.sh` o `.ps1` no compila, o un `.ps1` con tildes no tiene BOM |
+| Hooks y cifrado de respaldos | el hook de un runner admite un trabajo que debe rechazar, o el cifrado no se descifra igual |
+| Pruebas (SQLite) | falla una prueba o la cobertura baja del 75 % |
+| Pruebas con PostgreSQL | falla un flujo contra PostgreSQL 16 (servicio del job) |
+
+## Dependencias
+
+`requirements.txt` y `requirements-dev.txt` declaran rangos; las imágenes Docker y el CI instalan
+desde `requirements.lock` y `requirements-dev.lock`, con versiones exactas y hashes, válidos en
+Linux y Windows. Después de cambiar un `.txt`, o para actualizar una dependencia, regenere los dos
+`.lock` (con `uv`, que viene en `requirements-dev.lock`) y súbalos en el mismo commit:
+
+```bash
+python -m uv pip compile --universal --python-version 3.12 --generate-hashes requirements.txt -o requirements.lock
+python -m uv pip compile --universal --python-version 3.12 --generate-hashes requirements-dev.txt -c requirements.lock -o requirements-dev.lock
+```
+
+Sin `--upgrade` conserva las versiones fijadas; para actualizar una sola agregue
+`--upgrade-package <nombre>` a ambos comandos (todas: `--upgrade`). Ante una alerta de `pip-audit`
+o de Dependabot, actualice el paquete así en `develop`.
+
+Las imágenes base (`Dockerfile`, `Dockerfile.windows` y `postgres` de `docker-compose.qa.yml`) se
+fijan por digest y Dependabot propone cada semana las nuevas. El `postgres` del job **Pruebas** en
+`ci.yml` no lo actualiza Dependabot: cuando cambie el de Compose, copie el mismo digest. Una imagen
+base nueva de Windows puede tardar varios minutos en descargarse durante el despliegue.
+
 ## Publicar una versión en producción
 
 1. En `develop`, suba el número en `VERSION` (p. ej. `1.1.2` → `1.2.0`) y describa los cambios
@@ -69,8 +103,9 @@ cuenta `Coopetrol-tec` en `https://github.com/Coopetrol-tec/projects_calidad_frm
 **Estado (2026-12-23):** configuración completa. Runners `estatutos-qa` y `estatutos-prod`
 instalados y `CICD_QA_ACTIVO` / `CICD_PRODUCCION_ACTIVO` en `true`: QA se despliega en cada push a
 `develop` y producción al fusionar en `main`, tras la aprobación de `Coopetrol-tec`.
-Versión 1.3.1: runner de QA aislado (`configurar-runner.sh` ejecutado). Falta en producción
-`deploy\configurar-runner-produccion.ps1` y `deploy\programar-respaldo.ps1`.
+Runner de QA aislado (`configurar-runner.sh`), hook del runner de producción
+(`configurar-runner-produccion.ps1`) y respaldo diario cifrado (`programar-respaldo.ps1 -SoloLocal`)
+en funcionamiento. Pendiente: la carpeta externa para la copia del respaldo diario.
 
 ## 1. Opciones generales — *Settings → General*
 
@@ -151,8 +186,10 @@ de las dos ramas sin la aprobación del administrador.
 Active **Secret scanning** con **Push protection** (rechaza un push que contenga una contraseña o
 token reconocible) y **Dependabot alerts**. Deje **sin** activar *Dependabot security updates*: sus
 PR siempre apuntan a `main`, que solo acepta PR desde `develop`. Las actualizaciones llegan por los
-PR hacia `develop` que programa `.github/dependabot.yml` (pip, acciones e imágenes Docker); ante una
-alerta urgente, actualice la dependencia en `develop` sin esperar el PR semanal.
+PR hacia `develop` que programa `.github/dependabot.yml` (pip, acciones, imágenes de los Dockerfile
+y de Compose); ante una alerta urgente, actualice la dependencia en `develop` sin esperar el PR
+semanal. Dependabot actualiza `requirements*.txt` pero no los `.lock`: regenérelos en su PR (sección
+[Dependencias](#dependencias)) o el CI lo rechazará.
 
 ## 6. Runners self-hosted
 
@@ -232,10 +269,11 @@ Mientras una variable no valga `true`, el job correspondiente se omite y el CI s
 Además del respaldo previo a cada despliegue, una tarea programada respalda cada noche las bases de
 `/estatutos` y `/estatutos-empleados`, las cifra (AES-256 con autenticación HMAC), comprueba que se
 descifran y que `pg_restore` las lee, y copia el resultado a una carpeta **fuera del servidor**.
-Se conservan 30 días. En el servidor, PowerShell como Administrador:
+Se conservan 30 días. En el servidor, PowerShell como Administrador (reemplace
+`\\servidor\carpeta` por la carpeta de red real; mientras no exista, use `-SoloLocal` en su lugar):
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File deploy\programar-respaldo.ps1 -Destino \\<servidor>\<carpeta>
+powershell -ExecutionPolicy Bypass -File deploy\programar-respaldo.ps1 -Destino \\servidor\carpeta
 ```
 
 - La tarea corre como SYSTEM: la carpeta de red debe dar escritura a la cuenta de equipo del
@@ -246,6 +284,9 @@ powershell -ExecutionPolicy Bypass -File deploy\programar-respaldo.ps1 -Destino 
 - Registro de cada ejecución: `C:\ProgramData\EstatutosRespaldo\logs`.
 - Para restaurar: `deploy\restaurar-respaldo.ps1 -Archivo <respaldo.dump.enc>` descifra y verifica
   el archivo e indica el comando `pg_restore`; no modifica ninguna base por sí mismo.
+- Para comprobar que se puede recuperar: `deploy\probar-restauracion.ps1 -RespaldoNuevo` restaura en
+  una base temporal, compara filas por tabla, la borra y deja un acta con tiempos (ver
+  [DESPLIEGUE_DOCKER.md](../DESPLIEGUE_DOCKER.md#respaldos)).
 
 ## Seguridad
 

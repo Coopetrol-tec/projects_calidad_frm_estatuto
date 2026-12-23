@@ -75,6 +75,26 @@ def app():
     return appmod
 
 
+@pytest.fixture(autouse=True)
+def sin_cuota_diaria(monkeypatch):
+    """Las pruebas registran muchas propuestas con las mismas cédulas el mismo día; la cuota se
+    prueba aparte."""
+    monkeypatch.setattr(appmod, "MAX_PROPUESTAS_DIA", 10**6)
+
+
+@pytest.fixture(autouse=True)
+def limites_limpios():
+    """Los límites de intentos viven en la base: cada prueba empieza sin bloqueos."""
+    import sqlite3
+
+    conn = sqlite3.connect(appmod.SQLITE_PATH)
+    try:
+        conn.execute("DELETE FROM limites_intentos")
+        conn.commit()
+    finally:
+        conn.close()
+
+
 @pytest.fixture
 def db(app):
     import sqlite3

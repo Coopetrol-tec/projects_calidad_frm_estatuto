@@ -75,10 +75,41 @@ $volumenes = @(
     "-v", "${Vol}_pages:C:\app\static\generated\pages",
     "-v", "${Vol}_instance:C:\app\instance"
 )
+# Logs: Docker rota los del contenedor en ejecución (5 archivos de 10 MB) y, antes de
+# reemplazarlo (docker rm los borra), se archivan en $CarpetaLogs durante $DiasLogs días.
+$DiasLogs = 180
+$CarpetaLogs = Join-Path $env:ProgramData "EstatutosLogs\$Entorno"
+$opcionesLog = @()
+$previo = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+$driverLogs = (docker info --format "{{.LoggingDriver}}" 2>$null | Out-String).Trim()
+$ErrorActionPreference = $previo
+if ($driverLogs -in @("json-file", "local")) {
+    $opcionesLog = @("--log-opt", "max-size=10m", "--log-opt", "max-file=5")
+}
+function ArchivarLogs {
+    $previo = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    try {
+        docker container inspect $Contenedor 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { return }
+        if (-not (Test-Path $CarpetaLogs)) { Set-CarpetaPrivada $CarpetaLogs }
+        $archivo = Join-Path $CarpetaLogs ("{0}_{1}.log" -f $Contenedor, (Get-Date -Format "yyyyMMdd_HHmmss"))
+        # cmd guarda stdout y stderr tal cual (PowerShell 5.1 envolvería cada línea de stderr).
+        cmd /c "docker logs --timestamps $Contenedor > $archivo 2>&1"
+        if ($LASTEXITCODE -eq 0) { Info "Logs del contenedor archivados: $archivo" }
+        else { Aviso "No se pudieron archivar los logs de $Contenedor." }
+        Get-ChildItem $CarpetaLogs -Filter "*.log" |
+            Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-$DiasLogs) } | Remove-Item -Force
+    } catch {
+        Aviso "No se pudieron archivar los logs de ${Contenedor}: $_"
+    } finally {
+        $ErrorActionPreference = $previo
+    }
+}
 function Iniciar($img) {
+    ArchivarLogs
     Silencioso { docker rm -f $Contenedor }
     docker run -d --name $Contenedor --restart unless-stopped --isolation process `
-        --env-file $EnvFile -p "${Puerto}:8000" @volumenes $img | Out-Null
+        --env-file $EnvFile -p "${Puerto}:8000" @opcionesLog @volumenes $img | Out-Null
     if ($LASTEXITCODE -ne 0) { Fallar "No se pudo iniciar el contenedor con $img." }
 }
 function Responde {
@@ -155,8 +186,13 @@ if (-not $previa) { $previa = "anterior" }
 
 # 2. Traer el código
 if ($Version) {
-    git fetch --tags origin
+    git fetch --tags origin +refs/heads/main:refs/remotes/origin/main
     if ($LASTEXITCODE -ne 0) { Fallar "git fetch falló." }
+    # Producción y empleados solo despliegan versiones que ya están en main en GitHub.
+    if ($Entorno -ne "qa") {
+        git merge-base --is-ancestor "$Version^{commit}" origin/main
+        if ($LASTEXITCODE -ne 0) { Fallar "La versión $Version no pertenece a main en GitHub: no se despliega en $Entorno." }
+    }
     git checkout -q --detach $Version
     if ($LASTEXITCODE -ne 0) { Fallar "No se pudo cambiar al tag $Version (¿existe? ¿cambios locales sin commit?)." }
 } else {

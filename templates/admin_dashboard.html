@@ -196,7 +196,7 @@
               <span>Los textos en rojo ya están bloqueados. Haga clic sobre cualquier capítulo, artículo, parágrafo, numeral o literal para seleccionarlo y guardarlo como no editable.</span>
             </div>
             <div class="document-tools">
-              <input id="adminStatuteSearch" type="search" placeholder="Buscar artículo o palabra clave…" autocomplete="off">
+              <input id="adminStatuteSearch" type="search" aria-label="Buscar en el Estatuto" placeholder="Buscar artículo o palabra clave…" autocomplete="off">
               <div id="adminStatuteSearchResults" class="search-results"></div>
             </div>
             <div id="adminDocumentViewer" class="document-viewer restriction-document-viewer" aria-label="Configurador de restricciones del Estatuto"></div>
@@ -312,7 +312,7 @@
           <div><span class="card-kicker">REGISTROS RECIBIDOS</span><h2>Propuestas</h2><p>Filtre rápidamente los últimos registros o abra el detalle de una propuesta.</p></div>
           <div class="button-row"><a class="btn btn--outline btn--small" href="{{ url_for('admin_export') }}">Exportar Excel</a><a class="btn btn--secondary btn--small" href="{{ url_for('admin_proposals') }}">Búsqueda avanzada</a></div>
         </div>
-        <input id="dashboardProposalSearch" class="table-search" type="search" placeholder="Filtrar por nombre, cédula, artículo o tipo…">
+        <input id="dashboardProposalSearch" class="table-search" type="search" aria-label="Filtrar propuestas" placeholder="Filtrar por nombre, cédula, artículo o tipo…">
         {% if dashboard_proposals %}
         <div class="table-wrap">
           <table class="clean-table" id="dashboardProposalsTable">

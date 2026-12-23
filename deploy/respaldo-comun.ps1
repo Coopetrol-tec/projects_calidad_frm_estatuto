@@ -1,4 +1,5 @@
-﻿# Funciones compartidas por actualizar.ps1, respaldo-diario.ps1 y restaurar-respaldo.ps1.
+﻿# Funciones compartidas por actualizar.ps1, respaldo-diario.ps1, restaurar-respaldo.ps1 y
+# probar-restauracion.ps1.
 # Solo define funciones: se carga con ". $PSScriptRoot\respaldo-comun.ps1".
 #
 # Formato de un respaldo cifrado (.dump.enc):
@@ -27,6 +28,17 @@ function Get-ConexionPg([string]$Url) {
     [pscustomobject]@{
         Url   = $m.Groups['esquema'].Value + $prefijo + $m.Groups['resto'].Value
         Clave = [Uri]::UnescapeDataString($m.Groups['clave'].Value)
+    }
+}
+
+# Servidor, puerto y base de una URL postgresql://usuario:clave@host:puerto/base?opciones.
+function Get-DestinoPg([string]$Url) {
+    $m = [regex]::Match($Url, '^postgres(?:ql)?://(?:[^@]*@)?(?<host>[^:/?@]+)(?::(?<puerto>\d+))?/(?<base>[^/?]+)')
+    if (-not $m.Success) { throw "DATABASE_URL no tiene el formato postgresql://usuario:clave@host:puerto/base." }
+    [pscustomobject]@{
+        Servidor = $m.Groups['host'].Value
+        Puerto   = if ($m.Groups['puerto'].Success) { [int]$m.Groups['puerto'].Value } else { 5432 }
+        Base     = [Uri]::UnescapeDataString($m.Groups['base'].Value)
     }
 }
 

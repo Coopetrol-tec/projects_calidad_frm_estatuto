@@ -1,16 +1,17 @@
 import csv
 import hashlib
+import hmac
 import io
 import json
 import logging
+import math
 import os
 import re
 import secrets
 import sqlite3
 import tempfile
-import threading
 import time
-from collections import defaultdict, deque
+from collections import defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlparse
@@ -86,7 +87,9 @@ def _load_secret_key() -> str:
                 "SECRET_KEY no está definida o es insegura (mínimo 32 caracteres aleatorios)."
             )
         # Desarrollo local: clave aleatoria por ejecución, nunca una clave fija conocida.
-        print("Advertencia: SECRET_KEY insegura; se usa una clave temporal (sesiones se pierden al reiniciar).")
+        logging.getLogger("estatutos").warning(
+            "SECRET_KEY insegura; se usa una clave temporal (las sesiones se pierden al reiniciar)."
+        )
         return secrets.token_hex(32)
     return key
 
@@ -160,7 +163,7 @@ DEFAULT_SETTINGS = {
 
 
 # -----------------------------------------------------------------------------
-# Database layer: SQLite by default, PostgreSQL only if DATABASE_URL is defined.
+# Base de datos: SQLite por defecto; PostgreSQL con DB_ENGINE=postgres y DATABASE_URL.
 # -----------------------------------------------------------------------------
 def _connect_database():
     if USE_POSTGRES:
@@ -321,6 +324,25 @@ def csrf_token():
     return token
 
 
+# Los formularios públicos y del panel son pequeños: solo las cargas de la base y del Estatuto
+# necesitan hasta MAX_CONTENT_LENGTH. Se registra antes que csrf_protect, que lee el formulario.
+MAX_CUERPO_FORMULARIO = 512 * 1024
+RUTAS_CARGA_ARCHIVOS = {"admin_load_associates", "admin_load_statute"}
+
+
+@app.before_request
+def limitar_cuerpo():
+    if request.method in ("POST", "PUT", "PATCH") and request.endpoint not in RUTAS_CARGA_ARCHIVOS:
+        if (request.content_length or 0) > MAX_CUERPO_FORMULARIO:
+            return "La solicitud es demasiado grande.", 413
+        request.max_content_length = MAX_CUERPO_FORMULARIO  # también sin Content-Length (chunked)
+
+
+@app.errorhandler(413)
+def cuerpo_demasiado_grande(_error):
+    return "La solicitud es demasiado grande.", 413
+
+
 @app.before_request
 def csrf_protect():
     if request.method == "POST":
@@ -331,7 +353,7 @@ def csrf_protect():
             # existe, pero el resultado pedido (quedar sin sesión) se cumple igual. Cerrar sesión
             # sin token no expone nada, así que se completa en lugar de mostrar un error.
             if request.endpoint in ("member_logout", "admin_logout"):
-                session.clear()
+                cerrar_sesion_miembro()
                 flash("Su sesión ya había finalizado.", "success")
                 return redirect(url_for("admin_login" if request.endpoint == "admin_logout" else "index"))
             return "Solicitud inválida: token de seguridad no válido.", 400
@@ -365,8 +387,8 @@ def security_headers(response):
     )
     if HSTS_MAX_AGE > 0:
         headers.setdefault("Strict-Transport-Security", f"max-age={HSTS_MAX_AGE}")
-    if request.endpoint == "admin_set_password":
-        # La URL lleva el token de acceso: no se envía como Referer a ningún sitio.
+    if request.endpoint in ("admin_set_password", "admin_set_password_anterior"):
+        # Páginas del enlace de acceso: nunca se envían como Referer a ningún sitio.
         headers["Referrer-Policy"] = "no-referrer"
     # Las páginas y descargas pueden contener datos personales: no se guardan en caché.
     # Los archivos estáticos (CSS, JS, imágenes) conservan su caché normal.
@@ -501,16 +523,17 @@ def migrate_statute_references(mapping, conn=None) -> dict:
     propia = conn is None
     conn = conn or _connect_database()
     try:
+        # Los nombres de tabla vienen de la lista fija de arriba, no de la petición.
         for tabla in totales:
             filas = _direct_execute(
-                conn, f"SELECT id, capitulo, articulo, paragrafo, numeral, literal FROM {tabla}"
+                conn, f"SELECT id, capitulo, articulo, paragrafo, numeral, literal FROM {tabla}"  # nosec B608
             ).fetchall()
             for fila in filas:
                 nuevos = mapping.get(_ref_key(fila))
                 if nuevos:
                     _direct_execute(
                         conn,
-                        f"UPDATE {tabla} SET capitulo = ?, articulo = ?, paragrafo = ?, numeral = ?, literal = ? WHERE id = ?",
+                        f"UPDATE {tabla} SET capitulo = ?, articulo = ?, paragrafo = ?, numeral = ?, literal = ? WHERE id = ?",  # nosec B608
                         (*nuevos, fila["id"]),
                     )
                     totales[tabla] += 1
@@ -601,8 +624,90 @@ def admin_guard(*roles):
     return None
 
 
+# Sesión del asociado guardada en la base: la cookie solo lleva un identificador aleatorio (sin
+# cédula, nombre ni fecha de expedición) y la sesión se puede cerrar desde el servidor.
+MIEMBRO_INACTIVIDAD = 30 * 60  # igual que la vida de la cookie
+MIEMBRO_DURACION_MAXIMA = 8 * 3600
+
+
+def iniciar_sesion_miembro(cedula: str):
+    sid = secrets.token_urlsafe(32)
+    ahora = time.time()
+    db = get_db()
+    try:
+        _direct_execute(
+            db, "DELETE FROM member_sessions WHERE ultimo_uso < ? OR creada < ?",
+            (ahora - MIEMBRO_INACTIVIDAD, ahora - MIEMBRO_DURACION_MAXIMA),
+        )
+        _direct_execute(
+            db,
+            "INSERT INTO member_sessions (sid_hash, cedula, consent_at, proposal_ids, creada, ultimo_uso) "
+            "VALUES (?, ?, ?, '', ?, ?)",
+            (_hash_token(sid), cedula, _ahora(), ahora, ahora),
+        )
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    # Sesión nueva al autenticarse (evita fijación de sesión).
+    session.clear()
+    session["member_sid"] = sid
+    session.permanent = True
+    g.pop("miembro", None)
+
+
+def miembro_actual():
+    """Asociado en sesión ({cedula, consent_at, proposal_ids, sid_hash}) o None."""
+    if "miembro" in g:
+        return g.miembro
+    miembro = None
+    sid = session.get("member_sid")
+    if isinstance(sid, str) and sid:
+        sid_hash = _hash_token(sid)
+        row = fetchone(
+            "SELECT cedula, consent_at, proposal_ids, creada, ultimo_uso FROM member_sessions WHERE sid_hash = ?",
+            (sid_hash,),
+        )
+        ahora = time.time()
+        if (
+            row and ahora - float(row["ultimo_uso"]) <= MIEMBRO_INACTIVIDAD
+            and ahora - float(row["creada"]) <= MIEMBRO_DURACION_MAXIMA
+        ):
+            miembro = {
+                "sid_hash": sid_hash,
+                "cedula": row["cedula"],
+                "consent_at": row["consent_at"],
+                "proposal_ids": [int(i) for i in (row["proposal_ids"] or "").split(",") if i.isdigit()][-100:],
+            }
+            if ahora - float(row["ultimo_uso"]) > 60:
+                execute("UPDATE member_sessions SET ultimo_uso = ? WHERE sid_hash = ?", (ahora, sid_hash))
+        else:
+            if row:
+                execute("DELETE FROM member_sessions WHERE sid_hash = ?", (sid_hash,))
+            session.pop("member_sid", None)
+    g.miembro = miembro
+    return miembro
+
+
+def registrar_propuesta_en_sesion(miembro, proposal_id: int):
+    """Propuestas de esta sesión: se confirman en un solo correo al finalizar."""
+    execute(
+        "UPDATE member_sessions SET proposal_ids = CASE WHEN proposal_ids = '' THEN ? "
+        "ELSE proposal_ids || ',' || ? END WHERE sid_hash = ?",
+        (str(int(proposal_id)), str(int(proposal_id)), miembro["sid_hash"]),
+    )
+
+
+def cerrar_sesion_miembro():
+    sid = session.get("member_sid")
+    if isinstance(sid, str) and sid:
+        execute("DELETE FROM member_sessions WHERE sid_hash = ?", (_hash_token(sid),))
+    g.pop("miembro", None)
+    session.clear()
+
+
 def member_guard():
-    if not session.get("member_cedula"):
+    if not miembro_actual():
         flash(f"Primero valide su condición de {TEXTOS['persona']}.", "warning")
         return redirect(url_for("index"))
     return None
@@ -636,14 +741,13 @@ def _hash_token(token: str) -> str:
 
 
 def emitir_token_clave(user_id, motivo: str) -> str:
-    """Enlace nuevo de un solo uso; los anteriores del mismo usuario dejan de servir."""
+    """Enlace nuevo de un solo uso, válido por TOKEN_VIGENCIA.
+
+    Los enlaces anteriores siguen sirviendo hasta que venzan: así nadie puede anular el enlace
+    de otra persona pidiendo uno nuevo con su correo. Al usar cualquiera, se anulan todos.
+    """
     token = secrets.token_urlsafe(32)
     ahora = datetime.now()
-    execute(
-        "UPDATE admin_password_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
-        (ahora.isoformat(timespec="seconds"), user_id),
-        commit=False,
-    )
     execute(
         "INSERT INTO admin_password_tokens (user_id, token_hash, motivo, expires_at, created_at) "
         "VALUES (?, ?, ?, ?, ?)",
@@ -651,26 +755,40 @@ def emitir_token_clave(user_id, motivo: str) -> str:
             user_id, _hash_token(token), motivo,
             (ahora + TOKEN_VIGENCIA).isoformat(timespec="seconds"), ahora.isoformat(timespec="seconds"),
         ),
-        commit=False,
     )
-    get_db().commit()
     return token
+
+
+_CONSULTA_ENLACE = """
+    SELECT t.id AS token_id, t.user_id, t.motivo, t.expires_at, u.nombre, u.correo, u.activo
+    FROM admin_password_tokens t JOIN admin_users u ON u.id = t.user_id
+    WHERE {condicion} AND t.used_at IS NULL
+"""
+
+
+def _token_si_vigente(row):
+    if not row or int(row["activo"]) != 1 or row["expires_at"] < _ahora():
+        return None
+    return dict(row)
 
 
 def token_vigente(token: str):
     if not token or len(token) > 100:
         return None
-    row = fetchone(
-        """
-        SELECT t.id AS token_id, t.user_id, t.motivo, t.expires_at, u.nombre, u.correo, u.activo
-        FROM admin_password_tokens t JOIN admin_users u ON u.id = t.user_id
-        WHERE t.token_hash = ? AND t.used_at IS NULL
-        """,
-        (_hash_token(token),),
-    )
-    if not row or int(row["activo"]) != 1 or row["expires_at"] < _ahora():
+    return _token_si_vigente(fetchone(_CONSULTA_ENLACE.format(condicion="t.token_hash = ?"), (_hash_token(token),)))
+
+
+def token_vigente_por_id(token_id):
+    if not isinstance(token_id, int):
         return None
-    return dict(row)
+    return _token_si_vigente(fetchone(_CONSULTA_ENLACE.format(condicion="t.id = ?"), (token_id,)))
+
+
+def enlace_clave(token: str) -> str:
+    """Enlace del correo. El token va en el fragmento (#t=...): el navegador no lo envía en la
+    URL, así que no queda en los registros de acceso del proxy ni de la aplicación."""
+    base = enlace_publico("admin_set_password")
+    return f"{base}#t={token}" if base else ""
 
 
 def enlace_publico(endpoint: str, **values) -> str:
@@ -708,7 +826,7 @@ def enviar_enlace_clave(user, motivo: str) -> str:
     mensaje = notificaciones.construir_mensaje_acceso(
         destino=user["correo"],
         nombre=user["nombre"],
-        enlace=enlace_publico("admin_set_password", token=token),
+        enlace=enlace_clave(token),
         motivo=motivo,
         app_name=app.config["APP_NAME"],
         instancia=TEXTOS["Personas"],
@@ -720,50 +838,122 @@ def enviar_enlace_clave(user, motivo: str) -> str:
 
 
 class AttemptLimiter:
-    """Límite de intentos fallidos en memoria por clave (IP, cédula...)."""
+    """Límite de intentos fallidos por clave (IP, correo, cédula), guardado en la base.
 
-    def __init__(self, max_attempts: int, window_seconds: int):
+    Lo comparten todos los workers y sobrevive a reinicios y despliegues. Al llegar a
+    max_attempts fallos dentro de la ventana la clave queda bloqueada; cada bloqueo seguido
+    dura el doble que el anterior, hasta max_block_seconds, y la cuenta de bloqueos vuelve a
+    empezar tras un día sin bloqueos. La tabla no guarda la IP, el correo ni la cédula: solo
+    un HMAC con SECRET_KEY.
+    """
+
+    CALMA = 24 * 3600          # sin bloqueos durante este tiempo, la espera vuelve a la mínima
+    CONSERVAR = 2 * 24 * 3600  # filas sin actividad que se pueden borrar
+
+    def __init__(self, ambito: str, max_attempts: int, window_seconds: int, max_block_seconds: int = 0):
+        self.ambito = ambito
         self.max_attempts = max_attempts
         self.window = window_seconds
-        self._attempts = defaultdict(deque)
-        self._lock = threading.Lock()
+        self.max_block = max(window_seconds, max_block_seconds)
 
-    def _prune(self, bucket, now):
-        while bucket and now - bucket[0] > self.window:
-            bucket.popleft()
+    def _clave(self, key) -> str:
+        mensaje = f"{self.ambito}:{key}".encode("utf-8")
+        return hmac.new(app.config["SECRET_KEY"].encode("utf-8"), mensaje, hashlib.sha256).hexdigest()
 
-    def is_blocked(self, key: str) -> bool:
-        now = time.monotonic()
-        with self._lock:
-            bucket = self._attempts.get(key)
-            if not bucket:
-                return False
-            self._prune(bucket, now)
-            return len(bucket) >= self.max_attempts
+    def remaining(self, key) -> int:
+        """Segundos que faltan para desbloquear la clave (0 si no está bloqueada)."""
+        row = fetchone(
+            "SELECT bloqueado_hasta FROM limites_intentos WHERE ambito = ? AND clave = ?",
+            (self.ambito, self._clave(key)),
+        )
+        restante = float(row["bloqueado_hasta"]) - time.time() if row else 0
+        return math.ceil(restante) if restante > 0 else 0
 
-    def register_failure(self, key: str):
-        now = time.monotonic()
-        with self._lock:
-            bucket = self._attempts[key]
-            self._prune(bucket, now)
-            bucket.append(now)
-            if len(self._attempts) > 50000:  # evita crecimiento ilimitado de memoria
-                self._attempts.clear()
+    def is_blocked(self, key) -> bool:
+        return self.remaining(key) > 0
 
-    def reset(self, key: str):
-        with self._lock:
-            self._attempts.pop(key, None)
+    def register_failure(self, key) -> int:
+        """Cuenta un fallo; devuelve los segundos de bloqueo si este fallo bloqueó la clave."""
+        clave = self._clave(key)
+        ahora = time.time()
+        db = get_db()
+        try:
+            # Un fallo fuera de la ventana abre una ventana nueva.
+            _direct_execute(
+                db,
+                """
+                INSERT INTO limites_intentos (ambito, clave, fallos, ventana_inicio, bloqueos, bloqueado_hasta, actualizado)
+                VALUES (?, ?, 1, ?, 0, 0, ?)
+                ON CONFLICT (ambito, clave) DO UPDATE SET
+                    fallos = CASE WHEN ? - limites_intentos.ventana_inicio > ? THEN 1
+                                  ELSE limites_intentos.fallos + 1 END,
+                    ventana_inicio = CASE WHEN ? - limites_intentos.ventana_inicio > ? THEN ?
+                                          ELSE limites_intentos.ventana_inicio END,
+                    actualizado = ?
+                """,
+                (self.ambito, clave, ahora, ahora, ahora, self.window, ahora, self.window, ahora, ahora),
+            )
+            # La fila queda bloqueada hasta el commit: dos workers no pueden contar el mismo bloqueo.
+            bloquea = _direct_execute(
+                db,
+                """
+                UPDATE limites_intentos
+                SET bloqueos = CASE WHEN ? - bloqueado_hasta > ? THEN 1 ELSE bloqueos + 1 END,
+                    fallos = 0, ventana_inicio = ?
+                WHERE ambito = ? AND clave = ? AND fallos >= ?
+                """,
+                (ahora, self.CALMA, ahora, self.ambito, clave, self.max_attempts),
+            ).rowcount == 1
+            espera = 0
+            if bloquea:
+                row = _direct_execute(
+                    db, "SELECT bloqueos FROM limites_intentos WHERE ambito = ? AND clave = ?", (self.ambito, clave),
+                ).fetchone()
+                seguidos = max(1, min(int(row["bloqueos"]), 30))
+                espera = min(self.window * 2 ** (seguidos - 1), self.max_block)
+                _direct_execute(
+                    db, "UPDATE limites_intentos SET bloqueado_hasta = ? WHERE ambito = ? AND clave = ?",
+                    (ahora + espera, self.ambito, clave),
+                )
+            if secrets.randbelow(100) == 0:  # limpieza ocasional de claves sin actividad
+                _direct_execute(
+                    db, "DELETE FROM limites_intentos WHERE actualizado < ? AND bloqueado_hasta < ?",
+                    (ahora - self.CONSERVAR, ahora - self.CALMA),
+                )
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        return espera
+
+    def reset(self, key):
+        execute("DELETE FROM limites_intentos WHERE ambito = ? AND clave = ?", (self.ambito, self._clave(key)))
+
+
+def texto_espera(segundos: int) -> str:
+    """"15 minutos", "1 hora y 5 minutos"... para los mensajes de bloqueo."""
+    minutos = max(1, math.ceil(segundos / 60))
+    if minutos < 60:
+        return "1 minuto" if minutos == 1 else f"{minutos} minutos"
+    horas, resto = divmod(minutos, 60)
+    texto = "1 hora" if horas == 1 else f"{horas} horas"
+    if resto:
+        texto += " y 1 minuto" if resto == 1 else f" y {resto} minutos"
+    return texto
 
 
 # Varias personas del panel pueden salir por la misma IP: el límite fuerte es por correo.
-admin_login_limiter = AttemptLimiter(max_attempts=20, window_seconds=15 * 60)
-admin_correo_limiter = AttemptLimiter(max_attempts=5, window_seconds=15 * 60)
+# El bloqueo por correo crece poco (máximo 1 hora) porque un tercero lo puede provocar; quien
+# es dueño de la cuenta lo levanta al definir la contraseña con el enlace de recuperación.
+admin_login_limiter = AttemptLimiter("admin_ip", 20, 15 * 60, max_block_seconds=2 * 3600)
+admin_correo_limiter = AttemptLimiter("admin_correo", 5, 15 * 60, max_block_seconds=3600)
 # Solicitudes de enlace (cuentan todas, no solo las fallidas) y enlaces inválidos.
-recuperacion_ip_limiter = AttemptLimiter(max_attempts=10, window_seconds=60 * 60)
-recuperacion_correo_limiter = AttemptLimiter(max_attempts=3, window_seconds=60 * 60)
-token_ip_limiter = AttemptLimiter(max_attempts=20, window_seconds=15 * 60)
-member_ip_limiter = AttemptLimiter(max_attempts=10, window_seconds=15 * 60)
-member_cedula_limiter = AttemptLimiter(max_attempts=5, window_seconds=15 * 60)
+recuperacion_ip_limiter = AttemptLimiter("recuperacion_ip", 10, 3600, max_block_seconds=4 * 3600)
+recuperacion_correo_limiter = AttemptLimiter("recuperacion_correo", 3, 3600)
+token_ip_limiter = AttemptLimiter("enlace_ip", 20, 15 * 60, max_block_seconds=4 * 3600)
+# Asociados: un tercero puede bloquear una cédula ajena, así que la espera máxima es de 2 horas.
+member_ip_limiter = AttemptLimiter("asociado_ip", 10, 15 * 60, max_block_seconds=2 * 3600)
+member_cedula_limiter = AttemptLimiter("asociado_cedula", 5, 15 * 60, max_block_seconds=2 * 3600)
 
 
 def client_ip() -> str:
@@ -979,9 +1169,11 @@ PROPOSAL_STATE_COLUMNS = ("estado_observacion", "estado_usuario", "estado_at")
 
 
 def ensure_admin_schema():
-    """Usuarios del panel, enlaces de acceso y decisiones sobre las propuestas."""
+    """Usuarios del panel, enlaces de acceso, decisiones sobre las propuestas, límites de
+    intentos y sesiones de asociados."""
     id_col = "BIGSERIAL PRIMARY KEY" if USE_POSTGRES else "INTEGER PRIMARY KEY AUTOINCREMENT"
     ref_col = "BIGINT" if USE_POSTGRES else "INTEGER"
+    real_col = "DOUBLE PRECISION" if USE_POSTGRES else "REAL"
     statements = [
         f"""
         CREATE TABLE IF NOT EXISTS admin_users (
@@ -1030,7 +1222,74 @@ def ensure_admin_schema():
         )
         """,
         "CREATE INDEX IF NOT EXISTS idx_proposal_unions_destino ON proposal_unions (destino_id)",
+        # Límites de intentos compartidos por todos los workers (clave = HMAC, sin datos legibles).
+        f"""
+        CREATE TABLE IF NOT EXISTS limites_intentos (
+            ambito TEXT NOT NULL,
+            clave TEXT NOT NULL,
+            fallos INTEGER NOT NULL DEFAULT 0,
+            ventana_inicio {real_col} NOT NULL,
+            bloqueos INTEGER NOT NULL DEFAULT 0,
+            bloqueado_hasta {real_col} NOT NULL DEFAULT 0,
+            actualizado {real_col} NOT NULL,
+            PRIMARY KEY (ambito, clave)
+        )
+        """,
+        # Sesiones de asociados: solo el SHA-256 del identificador que lleva la cookie.
+        f"""
+        CREATE TABLE IF NOT EXISTS member_sessions (
+            sid_hash TEXT PRIMARY KEY,
+            cedula TEXT NOT NULL,
+            consent_at TEXT NOT NULL,
+            proposal_ids TEXT NOT NULL DEFAULT '',
+            creada {real_col} NOT NULL,
+            ultimo_uso {real_col} NOT NULL
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_member_sessions_uso ON member_sessions (ultimo_uso)",
+        # Pista de auditoría del panel: quién hizo qué y cuándo. Solo inserción (disparadores abajo).
+        f"""
+        CREATE TABLE IF NOT EXISTS admin_audit (
+            id {id_col},
+            created_at TEXT NOT NULL,
+            usuario_id {ref_col},
+            accion TEXT NOT NULL,
+            detalle TEXT NOT NULL DEFAULT '',
+            ip TEXT NOT NULL DEFAULT ''
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_admin_audit_fecha ON admin_audit (created_at)",
     ]
+    if USE_POSTGRES:
+        statements += [
+            """
+            CREATE OR REPLACE FUNCTION admin_audit_solo_insercion() RETURNS trigger
+            LANGUAGE plpgsql AS $$
+            BEGIN
+                RAISE EXCEPTION 'admin_audit es de solo inserción';
+            END
+            $$
+            """,
+            """
+            CREATE OR REPLACE TRIGGER admin_audit_sin_cambios BEFORE UPDATE OR DELETE ON admin_audit
+            FOR EACH ROW EXECUTE FUNCTION admin_audit_solo_insercion()
+            """,
+            """
+            CREATE OR REPLACE TRIGGER admin_audit_sin_vaciar BEFORE TRUNCATE ON admin_audit
+            FOR EACH STATEMENT EXECUTE FUNCTION admin_audit_solo_insercion()
+            """,
+        ]
+    else:
+        statements += [
+            """
+            CREATE TRIGGER IF NOT EXISTS admin_audit_sin_actualizar BEFORE UPDATE ON admin_audit
+            BEGIN SELECT RAISE(ABORT, 'admin_audit es de solo inserción'); END
+            """,
+            """
+            CREATE TRIGGER IF NOT EXISTS admin_audit_sin_borrar BEFORE DELETE ON admin_audit
+            BEGIN SELECT RAISE(ABORT, 'admin_audit es de solo inserción'); END
+            """,
+        ]
     conn = _connect_database()
     try:
         cur = conn.cursor()
@@ -1183,9 +1442,9 @@ seed_admin_users(parse_admin_iniciales(os.getenv("ADMIN_INICIALES")))
 
 try:
     ensure_statute_processed()
-except Exception as exc:
-    # The app must still start; administration can retry processing later.
-    print(f"Advertencia al procesar el Estatuto: {exc}")
+except Exception:
+    # La aplicación debe arrancar igual; el Administrador puede volver a cargar el Estatuto.
+    audit_log.exception("No fue posible procesar el Estatuto al iniciar")
 
 
 # -----------------------------------------------------------------------------
@@ -1193,7 +1452,7 @@ except Exception as exc:
 # -----------------------------------------------------------------------------
 @app.route("/")
 def index():
-    if session.get("member_cedula"):
+    if miembro_actual():
         return redirect(url_for("proposal"))
     return render_template("index.html", statute_available=STATUTE_PDF.exists())
 
@@ -1223,9 +1482,10 @@ def validate_member():
         return redirect(url_for("index"))
 
     ip = client_ip()
-    if member_ip_limiter.is_blocked(ip) or member_cedula_limiter.is_blocked(cedula):
+    espera = max(member_ip_limiter.remaining(ip), member_cedula_limiter.remaining(cedula))
+    if espera:
         audit_log.warning("Validación bloqueada por exceso de intentos ip=%s", ip)
-        flash("Demasiados intentos de validación. Espere 15 minutos e intente nuevamente.", "error")
+        flash(f"Demasiados intentos de validación. Espere {texto_espera(espera)} e intente nuevamente.", "error")
         return redirect(url_for("index"))
 
     associate = fetchone(
@@ -1246,13 +1506,7 @@ def validate_member():
 
     member_ip_limiter.reset(ip)
     member_cedula_limiter.reset(cedula)
-    # Sesión nueva al autenticarse (evita fijación de sesión).
-    session.clear()
-    session["member_cedula"] = cedula
-    session["member_name"] = nombre
-    session["member_fecha_expedicion"] = fecha_expedicion
-    session["member_consent_at"] = datetime.now().isoformat(timespec="seconds")
-    session.permanent = True
+    iniciar_sesion_miembro(cedula)
     return redirect(url_for("proposal"))
 
 
@@ -1260,6 +1514,8 @@ TIPOS_CAMBIO = ("Modificación", "Adición", "Eliminación")
 MODALIDADES_PROPUESTA = ("Propuesta individual", "Propuesta de grupo")
 GRUPOS_PROPUESTA = ("Consejo de Administración", "Agencia", "Administración")
 MAX_PROPUESTA = 10000
+# Propuestas por cédula en un mismo día: acota el abuso sin afectar el uso normal.
+MAX_PROPUESTAS_DIA = 30
 # Tope de cada campo de la referencia (capítulo, artículo, ...): solo descarta valores manipulados.
 # Los títulos de capítulo incluyen el nombre completo: el del Capítulo VIII mide 69 caracteres.
 MAX_CAMPO_REFERENCIA = 200
@@ -1271,11 +1527,11 @@ def proposal():
     if guard:
         return guard
 
-    cedula = session["member_cedula"]
+    miembro = miembro_actual()
+    cedula = miembro["cedula"]
     associate = fetchone("SELECT cedula, nombre FROM associates WHERE cedula = ?", (cedula,))
     if not associate:
-        session.pop("member_cedula", None)
-        session.pop("member_name", None)
+        cerrar_sesion_miembro()
         flash("Su registro ya no se encuentra en la base vigente. Valide nuevamente.", "warning")
         return redirect(url_for("index"))
 
@@ -1342,6 +1598,16 @@ def proposal():
             grupo_propuesta = None
         if len(propuesta_texto) > MAX_PROPUESTA or len(justificacion) > MAX_PROPUESTA:
             errors.append(f"La propuesta y la justificación admiten máximo {MAX_PROPUESTA} caracteres cada una.")
+        del_dia = fetchone(
+            "SELECT COUNT(*) AS total FROM proposals WHERE cedula = ? AND created_at >= ?",
+            (cedula, date.today().isoformat()),
+        )
+        if int(del_dia["total"]) >= MAX_PROPUESTAS_DIA:
+            audit_log.warning("Cuota diaria de propuestas alcanzada")
+            errors = [
+                f"Alcanzó el máximo de {MAX_PROPUESTAS_DIA} propuestas por día. "
+                "Podrá registrar más a partir de mañana."
+            ]
 
         if errors:
             if is_ajax:
@@ -1350,7 +1616,7 @@ def proposal():
                 flash(message, "error")
         else:
             created_at = datetime.now().isoformat(timespec="seconds")
-            consentimiento_at = session.get("member_consent_at") or created_at
+            consentimiento_at = miembro["consent_at"] or created_at
             pagina = int(pagina_raw) if pagina_raw.isdigit() else None
 
             if USE_POSTGRES:
@@ -1380,10 +1646,7 @@ def proposal():
                 )
                 proposal_id = cur.lastrowid
 
-            # Registros de esta sesión: se confirman en un solo correo al finalizar.
-            session_ids = list(session.get("proposal_ids") or [])
-            session_ids.append(int(proposal_id))
-            session["proposal_ids"] = session_ids[-100:]
+            registrar_propuesta_en_sesion(miembro, proposal_id)
 
             if is_ajax:
                 updated_count = int(
@@ -1418,7 +1681,7 @@ def thanks(proposal_id):
     # Un asociado solo puede ver la confirmación de sus propias propuestas.
     own = fetchone(
         "SELECT id FROM proposals WHERE id = ? AND cedula = ?",
-        (proposal_id, session["member_cedula"]),
+        (proposal_id, miembro_actual()["cedula"]),
     )
     if not own:
         return redirect(url_for("proposal"))
@@ -1434,7 +1697,7 @@ def statute_pdf():
 
 @app.route("/salir", methods=["POST"])
 def member_logout():
-    session.clear()
+    cerrar_sesion_miembro()
     flash("Sesión finalizada.", "success")
     return redirect(url_for("index"))
 
@@ -1476,7 +1739,7 @@ def notify_registration_finished(cedula, proposal_ids):
         placeholders = ", ".join("?" for _ in proposal_ids)
         proposals = [
             dict(row) for row in fetchall(
-                "SELECT id, capitulo, articulo, paragrafo, numeral, literal, tipo_cambio, created_at "
+                "SELECT id, capitulo, articulo, paragrafo, numeral, literal, tipo_cambio, created_at "  # nosec B608
                 f"FROM proposals WHERE cedula = ? AND id IN ({placeholders}) ORDER BY id",
                 (cedula, *proposal_ids),
             )
@@ -1485,7 +1748,7 @@ def notify_registration_finished(cedula, proposal_ids):
             return ""
 
         associate = fetchone("SELECT nombre, correo FROM associates WHERE cedula = ?", (cedula,))
-        nombre = ((associate["nombre"] if associate else "") or session.get("member_name") or "").strip()
+        nombre = ((associate["nombre"] if associate else "") or "").strip()
         destino = notificaciones.normalizar_correo(associate["correo"] if associate else "")
         ids_text = ",".join(str(p["id"]) for p in proposals)
         now = datetime.now().isoformat(timespec="seconds")
@@ -1534,13 +1797,12 @@ def notify_registration_finished(cedula, proposal_ids):
 @app.route("/finalizar", methods=["POST"])
 def member_finish():
     """Botón "Finalizar registro": notifica al asociado y cierra la sesión."""
-    cedula = session.get("member_cedula")
-    proposal_ids = [int(i) for i in (session.get("proposal_ids") or []) if str(i).isdigit()]
+    miembro = miembro_actual()
     masked = ""
-    if cedula and proposal_ids:
-        masked = notify_registration_finished(cedula, proposal_ids)
+    if miembro and miembro["proposal_ids"]:
+        masked = notify_registration_finished(miembro["cedula"], miembro["proposal_ids"])
 
-    session.clear()
+    cerrar_sesion_miembro()
     if masked:
         flash(f"Registro finalizado. Enviamos la confirmación a su correo {masked}.", "success")
     else:
@@ -1563,12 +1825,17 @@ def admin_login():
         correo_form = (request.form.get("correo") or "").strip()[:254]
         correo = notificaciones.normalizar_correo(correo_form)
         clave_limite = correo or correo_form.lower()
-        if admin_login_limiter.is_blocked(ip) or admin_correo_limiter.is_blocked(clave_limite):
+        espera = max(admin_login_limiter.remaining(ip), admin_correo_limiter.remaining(clave_limite))
+        if espera:
             audit_log.warning(
                 "Login admin bloqueado por exceso de intentos ip=%s correo=%s",
                 ip, notificaciones.enmascarar_correo(correo),
             )
-            flash("Demasiados intentos fallidos. Espere 15 minutos e intente nuevamente.", "error")
+            flash(
+                f"Demasiados intentos fallidos. Espere {texto_espera(espera)} e intente nuevamente, "
+                "o use «¿Primer ingreso u olvidó su contraseña?» para definir una nueva.",
+                "error",
+            )
             return render_template("admin_login.html", correo=correo_form), 429
 
         password = request.form.get("password") or ""
@@ -1591,6 +1858,7 @@ def admin_login():
             g.pop("admin_user", None)
             execute("UPDATE admin_users SET last_login_at = ? WHERE id = ?", (_ahora(), row["id"]))
             audit_log.info("Login admin exitoso usuario=%s rol=%s ip=%s", row["id"], row["rol"], ip)
+            registrar_accion("ingreso", f"rol={row['rol']}", usuario_id=row["id"])
             return redirect(admin_landing(row["rol"]))
         admin_login_limiter.register_failure(ip)
         admin_correo_limiter.register_failure(clave_limite)
@@ -1612,17 +1880,18 @@ def admin_forgot():
     if request.method == "POST":
         ip = client_ip()
         correo = notificaciones.normalizar_correo(request.form.get("correo"))
-        bloqueado = recuperacion_ip_limiter.is_blocked(ip) or (
-            correo and recuperacion_correo_limiter.is_blocked(correo)
+        espera = max(
+            recuperacion_ip_limiter.remaining(ip),
+            recuperacion_correo_limiter.remaining(correo) if correo else 0,
         )
-        recuperacion_ip_limiter.register_failure(ip)
-        if bloqueado:
+        if espera:
             audit_log.warning(
                 "Recuperación bloqueada por exceso de solicitudes ip=%s correo=%s",
                 ip, notificaciones.enmascarar_correo(correo),
             )
-            flash("Demasiadas solicitudes. Espere una hora e intente nuevamente.", "error")
+            flash(f"Demasiadas solicitudes. Espere {texto_espera(espera)} e intente nuevamente.", "error")
             return render_template("admin_forgot.html"), 429
+        recuperacion_ip_limiter.register_failure(ip)
         if correo:
             recuperacion_correo_limiter.register_failure(correo)
             row = fetchone("SELECT id, nombre, correo, activo, password_hash FROM admin_users WHERE correo = ?", (correo,))
@@ -1641,16 +1910,37 @@ def admin_forgot():
     return render_template("admin_forgot.html")
 
 
-@app.route("/admin/clave/<token>", methods=["GET", "POST"])
-def admin_set_password(token):
-    """Enlace del correo: crea o restablece la contraseña. Un solo uso, vence en 1 hora."""
+def _abrir_enlace_clave(token: str):
+    """Canjea el token del enlace por su id en la sesión y redirige a /admin/clave, sin token."""
     ip = client_ip()
-    if token_ip_limiter.is_blocked(ip):
-        return render_template("admin_set_password.html", valido=False), 429
+    espera = token_ip_limiter.remaining(ip)
+    if espera:
+        return render_template("admin_set_password.html", valido=False, espera=texto_espera(espera)), 429
     info = token_vigente(token)
     if not info:
         token_ip_limiter.register_failure(ip)
         audit_log.warning("Enlace de acceso inválido o vencido ip=%s", ip)
+        session.pop("clave_token_id", None)
+        return render_template("admin_set_password.html", valido=False), 404
+    session["clave_token_id"] = info["token_id"]
+    return redirect(url_for("admin_set_password"), code=303)
+
+
+@app.route("/admin/clave", methods=["GET", "POST"])
+def admin_set_password():
+    """Enlace del correo: crea o restablece la contraseña. Un solo uso, vence en 1 hora.
+
+    El enlace trae el token en el fragmento (#t=...). La página lo lee con JavaScript, lo envía
+    por POST (accion=abrir) y el servidor guarda en la sesión solo el id del enlace.
+    """
+    if request.method == "POST" and request.form.get("accion") == "abrir":
+        return _abrir_enlace_clave((request.form.get("token") or "").strip())
+
+    info = token_vigente_por_id(session.get("clave_token_id"))
+    if not info:
+        session.pop("clave_token_id", None)
+        if request.method == "GET":
+            return render_template("admin_set_password.html", abriendo=True)
         return render_template("admin_set_password.html", valido=False), 404
 
     errores = []
@@ -1667,7 +1957,9 @@ def admin_set_password(token):
                 ).rowcount
                 if usado != 1:  # dos envíos simultáneos del mismo enlace: solo vale el primero
                     db.rollback()
+                    session.pop("clave_token_id", None)
                     return render_template("admin_set_password.html", valido=False), 404
+                # Usado un enlace, los demás del mismo usuario dejan de servir.
                 execute(
                     "UPDATE admin_password_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
                     (ahora, info["user_id"]), commit=False,
@@ -1680,7 +1972,10 @@ def admin_set_password(token):
             except Exception:
                 db.rollback()
                 raise
-            audit_log.info("Contraseña definida con enlace usuario=%s motivo=%s ip=%s", info["user_id"], info["motivo"], ip)
+            # Quien tiene el enlace es dueño del correo: se levanta el bloqueo por intentos fallidos.
+            admin_correo_limiter.reset(info["correo"])
+            audit_log.info("Contraseña definida con enlace usuario=%s motivo=%s ip=%s", info["user_id"], info["motivo"], client_ip())
+            registrar_accion("clave_definida_con_enlace", f"motivo={info['motivo']}", usuario_id=info["user_id"])
             session.clear()
             flash("Contraseña guardada. Ya puede ingresar con su correo y la nueva contraseña.", "success")
             return redirect(url_for("admin_login"))
@@ -1691,7 +1986,32 @@ def admin_set_password(token):
     ), (422 if errores else 200)
 
 
+@app.route("/admin/clave/<token>")
+def admin_set_password_anterior(token):
+    """Enlaces enviados antes de la versión 1.4.0 (token en la ruta). Vencen en 1 hora, así que
+    esta ruta se puede retirar en la versión siguiente."""
+    return _abrir_enlace_clave(token)
+
+
 # --- Usuarios del panel (solo Administrador) ---------------------------------
+def registrar_accion(accion: str, detalle: str = "", usuario_id=None, ip=None):
+    """Guarda la acción en admin_audit (solo inserción). Sin datos personales de asociados.
+
+    Si falla, la acción ya hecha no se revierte: queda el error en el log de la aplicación.
+    """
+    if usuario_id is None:
+        usuario = current_admin()
+        usuario_id = usuario["id"] if usuario else None
+    try:
+        execute(
+            "INSERT INTO admin_audit (created_at, usuario_id, accion, detalle, ip) VALUES (?, ?, ?, ?, ?)",
+            (_ahora(), usuario_id, accion, str(detalle)[:1000], ip if ip is not None else client_ip()),
+        )
+    except Exception:
+        get_db().rollback()
+        audit_log.exception("No fue posible registrar la acción %s en admin_audit", accion)
+
+
 def _usuario_por_id(user_id):
     row = fetchone("SELECT id, nombre, correo, rol, activo, password_hash FROM admin_users WHERE id = ?", (user_id,))
     return dict(row) if row else None
@@ -1748,6 +2068,7 @@ def admin_create_user():
         return redirect(url_for("admin_users"))
     nuevo = dict(fetchone("SELECT id, nombre, correo, rol FROM admin_users WHERE correo = ?", (correo,)))
     audit_log.info("Usuario del panel creado usuario=%s rol=%s por=%s", nuevo["id"], rol, current_admin()["id"])
+    registrar_accion("usuario_creado", f"usuario={nuevo['id']} rol={rol}")
     problema = enviar_enlace_clave(nuevo, "activacion")
     _avisar_envio(problema, f"Usuario creado. Enviamos a {correo} el enlace para crear su contraseña (vence en 1 hora).")
     return redirect(url_for("admin_users"))
@@ -1768,6 +2089,7 @@ def admin_user_role(user_id):
     elif usuario["rol"] != rol:
         execute("UPDATE admin_users SET rol = ?, updated_at = ? WHERE id = ?", (rol, _ahora(), user_id))
         audit_log.info("Perfil cambiado usuario=%s %s->%s por=%s", user_id, usuario["rol"], rol, yo["id"])
+        registrar_accion("perfil_cambiado", f"usuario={user_id} {usuario['rol']}->{rol}")
         flash(f"{usuario['nombre']} ahora tiene el perfil {ROLES[rol]}.", "success")
     return redirect(url_for("admin_users"))
 
@@ -1791,6 +2113,7 @@ def admin_user_active(user_id):
             execute("UPDATE admin_password_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL", (ahora, user_id), commit=False)
         get_db().commit()
         audit_log.info("Usuario %s usuario=%s por=%s", "activado" if activo else "desactivado", user_id, yo["id"])
+        registrar_accion("usuario_activado" if activo else "usuario_desactivado", f"usuario={user_id}")
         flash(f"{usuario['nombre']} quedó {'activo' if activo else 'inactivo'}.", "success")
     return redirect(url_for("admin_users"))
 
@@ -1809,6 +2132,7 @@ def admin_user_link(user_id):
         motivo = "recuperacion" if usuario["password_hash"] else "activacion"
         problema = enviar_enlace_clave(usuario, motivo)
         audit_log.info("Enlace reenviado usuario=%s por=%s", user_id, current_admin()["id"])
+        registrar_accion("enlace_reenviado", f"usuario={user_id} motivo={motivo}")
         _avisar_envio(problema, f"Enviamos a {usuario['correo']} un enlace nuevo (vence en 1 hora).")
     return redirect(url_for("admin_users"))
 
@@ -1904,8 +2228,10 @@ def admin_save_restriction():
         params,
     )
 
+    referencia_txt = " ".join(f"{k}={v}" for k, v in reference.items() if v)
     if existing:
         execute("UPDATE statute_restrictions SET mensaje = ? WHERE id = ?", (mensaje, existing["id"]))
+        registrar_accion("restriccion_actualizada", f"id={existing['id']} {referencia_txt}")
         flash("La restricción ya existía; se actualizó su mensaje.", "success")
     else:
         # Si la misma referencia existía desactivada, se reactiva en lugar de duplicarla.
@@ -1936,6 +2262,7 @@ def admin_save_restriction():
                 """,
                 params + (mensaje,),
             )
+        registrar_accion("restriccion_creada", referencia_txt)
         flash("Texto marcado como no editable.", "success")
 
     return redirect(url_for("admin_dashboard", section="restricciones"))
@@ -1952,8 +2279,12 @@ def admin_enable_restriction(restriction_id):
         flash("La restricción ya no estaba activa.", "warning")
     else:
         execute("UPDATE statute_restrictions SET active = 0 WHERE id = ?", (restriction_id,))
+        registrar_accion("restriccion_retirada", f"id={restriction_id}")
         flash("El texto volvió a quedar habilitado para recibir cambios.", "success")
     return redirect(url_for("admin_dashboard", section="restricciones"))
+
+
+MODOS_CARGA = ("reemplazar", "agregar")
 
 
 @app.route("/admin/asociados/cargar", methods=["POST"])
@@ -1963,7 +2294,10 @@ def admin_load_associates():
         return guard
 
     uploaded = request.files.get("base_asociados")
-    mode = request.form.get("modo") or "reemplazar"
+    mode = request.form.get("modo") or ""
+    if mode not in MODOS_CARGA:
+        flash("Seleccione un modo de carga válido.", "error")
+        return redirect(url_for("admin_dashboard", section="asociados"))
     if not uploaded or not uploaded.filename:
         flash(f"Seleccione el archivo de {TEXTOS['personas']}.", "error")
         return redirect(url_for("admin_dashboard", section="asociados"))
@@ -2040,6 +2374,10 @@ def admin_load_associates():
         "Base de asociados cargada modo=%s validos=%s omitidos=%s con_correo=%s correo_invalido=%s ip=%s",
         mode, len(values), ignored, with_email, invalid_email, client_ip(),
     )
+    registrar_accion(
+        "base_cargada",
+        f"modo={mode} validos={len(values)} omitidos={ignored} con_correo={with_email} correo_invalido={invalid_email}",
+    )
     flash(
         f"Base actualizada: {len(values)} {TEXTOS['personas']} válidos. Filas omitidas: {ignored}. "
         f"Con correo electrónico: {with_email}. Correos con formato inválido (no cargados): {invalid_email}. "
@@ -2070,13 +2408,18 @@ def admin_load_statute():
     tmp_path = Path(tmp_name)
     try:
         uploaded.save(tmp_path)
-        with tmp_path.open("rb") as fh:
-            is_pdf = fh.read(5) == b"%PDF-"
+        contenido = tmp_path.read_bytes()
+        is_pdf = contenido[:5] == b"%PDF-"
         if is_pdf:
             import pymupdf
 
-            with pymupdf.open(tmp_path) as doc:
-                is_pdf = doc.page_count > 0 and not doc.needs_pass
+            # Desde memoria: si el PDF está dañado, PyMuPDF no deja el temporal abierto
+            # (en Windows impediría borrarlo).
+            try:
+                with pymupdf.open(stream=contenido, filetype="pdf") as doc:
+                    is_pdf = doc.page_count > 0 and not doc.needs_pass
+            except (RuntimeError, ValueError):
+                is_pdf = False
         if not is_pdf:
             flash("El archivo no es un PDF válido o está protegido con contraseña.", "error")
             return redirect(url_for("admin_dashboard", section="estatuto"))
@@ -2091,6 +2434,7 @@ def admin_load_statute():
     try:
         result = process_statute_pdf(str(STATUTE_PDF), str(STATUTE_STRUCTURE), str(PAGE_IMAGES_DIR))
         audit_log.info("Estatuto reemplazado ip=%s articulos=%s", client_ip(), result.get("article_count", 0))
+        registrar_accion("estatuto_cargado", f"articulos={result.get('article_count', 0)}")
         flash(
             f"Estatuto actualizado correctamente: {result.get('article_count', 0)} artículos y {len(result.get('items', []))} zonas seleccionables.",
             "success",
@@ -2115,10 +2459,15 @@ def admin_settings():
     if len(values["statute_title"]) > 200:
         flash("El título del Estatuto admite máximo 200 caracteres.", "error")
         return redirect(url_for("admin_dashboard", section="configuracion"))
+    anteriores = get_settings()
+    cambiados = []
     for key, value in values.items():
         if value:
             save_setting(key, value)
+            if anteriores.get(key) != value:
+                cambiados.append(key)
     audit_log.info("Configuración modificada ip=%s", client_ip())
+    registrar_accion("configuracion_modificada", "campos=" + (",".join(cambiados) or "ninguno"))
     flash("Configuración guardada.", "success")
     return redirect(url_for("admin_dashboard", section="configuracion"))
 
@@ -2146,14 +2495,13 @@ def admin_proposals():
     if estado:
         condiciones.append("estado = ?")
         params.append(estado)
+    # condiciones solo contiene textos fijos con marcadores "?"; los valores van en params.
     where = f"WHERE {' AND '.join(condiciones)}" if condiciones else ""
-    rows = fetchall(
-        f"""
-        SELECT id, cedula, nombre, capitulo, articulo, paragrafo, tipo_cambio, estado, created_at
-        FROM proposals {where} ORDER BY id DESC
-        """,
-        tuple(params),
+    consulta = (
+        "SELECT id, cedula, nombre, capitulo, articulo, paragrafo, tipo_cambio, estado, created_at "
+        f"FROM proposals {where} ORDER BY id DESC"  # nosec B608
     )
+    rows = fetchall(consulta, tuple(params))
     conteo = {key: 0 for key in ESTADOS}
     for row in fetchall("SELECT estado, COUNT(*) AS total FROM proposals GROUP BY estado"):
         if row["estado"] in conteo:
@@ -2192,7 +2540,8 @@ def _validar_unificacion(proposal_id, texto):
     marcas = ", ".join("?" for _ in destinos)
     encontradas = {
         int(row["id"]): row["estado"]
-        for row in fetchall(f"SELECT id, estado FROM proposals WHERE id IN ({marcas})", tuple(destinos))
+        # Solo se interpolan marcadores "?"; los valores van como parámetros.
+        for row in fetchall(f"SELECT id, estado FROM proposals WHERE id IN ({marcas})", tuple(destinos))  # nosec B608
     }
     errores = []
     faltan = [f"#{d}" for d in destinos if d not in encontradas]
@@ -2320,6 +2669,11 @@ def admin_proposal_decide(proposal_id):
         "Decisión de propuesta id=%s estado=%s->%s unifica_con=%s usuario=%s",
         proposal_id, actual["estado"], decision, unifica_txt or "", user["id"],
     )
+    registrar_accion(
+        "decision_propuesta",
+        f"propuesta={proposal_id} {actual['estado']}->{decision}" + (f" unifica_con={unifica_txt}" if unifica_txt else ""),
+        usuario_id=user["id"],
+    )
     detalle = f" con {unifica_txt}" if unifica_txt else ""
     flash(f"Propuesta #{proposal_id}: {ESTADOS[decision]}{detalle}.", "success")
     return redirect(url_for("admin_proposal_detail", proposal_id=proposal_id))
@@ -2406,6 +2760,7 @@ def admin_export():
     audit_log.info(
         "Exportación de propuestas a Excel registros=%s usuario=%s ip=%s", len(rows), current_admin()["id"], client_ip()
     )
+    registrar_accion("exportacion_excel", f"registros={len(rows)}")
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     return send_file(
         stream,
@@ -2418,6 +2773,8 @@ def admin_export():
 @app.route("/admin/salir", methods=["POST"])
 def admin_logout():
     user = current_admin()
+    if user:
+        registrar_accion("salida", usuario_id=user["id"])
     session.clear()
     audit_log.info("Logout admin usuario=%s ip=%s", user["id"] if user else "-", client_ip())
     flash("Sesión administrativa finalizada.", "success")
@@ -2462,6 +2819,11 @@ def restablecer_admin(correo, nombre):
             user_id = _direct_execute(conn, "SELECT id FROM admin_users WHERE correo = ?", (correo_n,)).fetchone()["id"]
         _direct_execute(
             conn, "UPDATE admin_password_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL", (ahora, user_id),
+        )
+        _direct_execute(
+            conn,
+            "INSERT INTO admin_audit (created_at, usuario_id, accion, detalle, ip) VALUES (?, ?, ?, ?, ?)",
+            (ahora, user_id, "restablecer_admin_consola", "acceso de emergencia", "consola"),
         )
         conn.commit()
     except Exception:

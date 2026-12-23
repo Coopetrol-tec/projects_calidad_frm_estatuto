@@ -235,8 +235,17 @@ def construir_mensaje_acceso(destino, nombre, enlace, motivo, app_name, instanci
     return msg
 
 
+class CorreoSinTLS(RuntimeError):
+    pass
+
+
 def enviar(msg: EmailMessage) -> None:
     cfg = configuracion()
+    if cfg["user"] and cfg["password"] and not (cfg["use_tls"] or cfg["use_ssl"]):
+        # La contraseña del buzón viajaría sin cifrar: no se envía.
+        raise CorreoSinTLS(
+            "EMAIL_HOST_USER y EMAIL_HOST_PASSWORD requieren EMAIL_USE_TLS=true o EMAIL_USE_SSL=true"
+        )
     contexto = ssl.create_default_context()
     if cfg["use_ssl"]:
         servidor = smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=SMTP_TIMEOUT, context=contexto)
@@ -248,6 +257,16 @@ def enviar(msg: EmailMessage) -> None:
         if cfg["user"] and cfg["password"]:
             servidor.login(cfg["user"], cfg["password"])
         servidor.send_message(msg)
+
+
+_CORREO_EN_TEXTO = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+
+
+def limpiar_error(exc: Exception) -> str:
+    """Texto del error apto para guardar: los servidores SMTP incluyen el destinatario completo
+    (p. ej. SMTPRecipientsRefused), que se enmascara como en el resto de registros."""
+    texto = f"{type(exc).__name__}: {exc}"
+    return _CORREO_EN_TEXTO.sub(lambda m: enmascarar_correo(m.group(0)), texto)[:500]
 
 
 def enviar_en_segundo_plano(msg: EmailMessage, al_terminar) -> None:
@@ -267,7 +286,7 @@ def enviar_en_segundo_plano(msg: EmailMessage, al_terminar) -> None:
                 al_terminar("enviado", intento, "")
                 return
             except Exception as exc:  # noqa: BLE001 - se registra y se reintenta
-                ultimo_error = f"{type(exc).__name__}: {exc}"[:500]
+                ultimo_error = limpiar_error(exc)
                 log.warning(
                     "Fallo enviando notificación intento=%s destino=%s error=%s",
                     intento, enmascarar_correo(str(msg["To"])), ultimo_error,
