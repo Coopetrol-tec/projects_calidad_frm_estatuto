@@ -6,7 +6,9 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 
 ## 1.2.3 — 2026-12-23
 
-- La aplicación no cambia: esta versión prepara el despliegue automático.
+- La aplicación no cambia: es la primera versión que se despliega sola. QA se actualiza en cada
+  push a `develop` y producción (asociados y empleados) al fusionar en `main`, tras aprobar el
+  despliegue en GitHub Actions; el tag `vX.Y.Z` lo crea el CI.
 - `deploy/qa/instalar-runner.sh` y `deploy/instalar-runner-produccion.ps1`: instalan el runner de
   GitHub Actions de QA y de producción (versión fija con checksum verificado, servicio y, en QA,
   el permiso de despliegue). Comprueban antes de tocar nada que el servidor esté listo.

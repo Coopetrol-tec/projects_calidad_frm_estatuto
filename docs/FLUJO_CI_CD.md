@@ -61,9 +61,9 @@ cuenta `Coopetrol-tec` en `https://github.com/Coopetrol-tec/projects_calidad_frm
 
 > **Orden importante:** configure los pasos 1 a 4 **antes** de activar los despliegues (paso 7).
 
-**Estado (2026-12-23):** pasos 1 a 5 hechos. QA es automático: runner `estatutos-qa` instalado
-y `CICD_QA_ACTIVO=true`. Pendiente en producción: instalar el runner (paso 6.2) y activar
-`CICD_PRODUCCION_ACTIVO` (paso 7); mientras tanto se despliega a mano con `deploy\actualizar.ps1`.
+**Estado (2026-12-23):** configuración completa. Runners `estatutos-qa` y `estatutos-prod`
+instalados y `CICD_QA_ACTIVO` / `CICD_PRODUCCION_ACTIVO` en `true`: QA se despliega en cada push a
+`develop` y producción al fusionar en `main`, tras la aprobación de `Coopetrol-tec`.
 
 ## 1. Opciones generales — *Settings → General*
 
