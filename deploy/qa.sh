@@ -18,6 +18,7 @@ REPO_URL="https://github.com/Coopetrol-tec/projects_calidad_frm_estatuto.git"
 IMAGEN="coopetrol/estatutos"
 URL="http://127.0.0.1:8546/estatutos/"
 ACTUAL_FILE=".qa_version_actual"
+LOGS_DIR="/var/log/estatutos-qa"   # logs de contenedores reemplazados (180 días)
 ANTERIOR_FILE=".qa_version_anterior"
 
 fallar() { echo "ERROR: $*" >&2; exit 1; }
@@ -53,7 +54,28 @@ responde() {
     return 1
 }
 
+archivar_logs() {
+    # Al recrear el contenedor, Docker borra sus logs: se guardan antes (comprimidos).
+    local id archivo
+    id="$("${COMPOSE[@]}" ps -q app 2>/dev/null || true)"
+    [[ -n "$id" ]] || return 0
+    if ! install -d -m 750 "$LOGS_DIR" 2>/dev/null; then
+        echo "AVISO: no se pudo crear $LOGS_DIR; los logs del contenedor anterior no se archivan." >&2
+        return 0
+    fi
+    archivo="$LOGS_DIR/app_$(date +%Y%m%d_%H%M%S).log.gz"
+    if docker logs --timestamps "$id" 2>&1 | gzip > "$archivo"; then
+        chmod 640 "$archivo"
+        info "Logs del contenedor archivados: $archivo"
+    else
+        rm -f "$archivo"
+        echo "AVISO: no se pudieron archivar los logs del contenedor." >&2
+    fi
+    find "$LOGS_DIR" -name 'app_*.log.gz' -mtime +180 -delete 2>/dev/null || true
+}
+
 levantar() {  # $1 = versión (tag de imagen)
+    archivar_logs
     APP_VERSION="$1" "${COMPOSE[@]}" up -d --no-build app
 }
 

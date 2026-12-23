@@ -20,15 +20,6 @@ def esperar(cond, segundos=10):
     return cond()
 
 
-@pytest.fixture(autouse=True)
-def limites_limpios(app):
-    for limitador in (
-        app.admin_login_limiter, app.admin_correo_limiter, app.recuperacion_ip_limiter,
-        app.recuperacion_correo_limiter, app.token_ip_limiter,
-    ):
-        limitador._attempts.clear()
-
-
 def ingresar_panel(app, correo, clave=CLAVE_PRUEBAS, c=None, **kw):
     c = c or nuevo_cliente(app)
     r = c.post("/admin", data={"_csrf_token": CSRF, "correo": correo, "password": clave}, **kw)
@@ -59,7 +50,18 @@ def ultimo_correo(buzon):
 
 def enlace_del_correo(msg):
     texto = msg.get_body(("plain",)).get_content()
-    return re.search(r"https://\S+/admin/clave/\S+", texto).group(0)
+    return re.search(r"https://\S+/admin/clave#t=\S+", texto).group(0)
+
+
+def abrir_enlace(c, token):
+    """Lo que hace abrir-enlace.js: envía el token del fragmento por POST."""
+    return c.post("/admin/clave", data={"_csrf_token": CSRF, "accion": "abrir", "token": token})
+
+
+def guardar_clave(c, clave, repetida=None):
+    return c.post("/admin/clave", data={
+        "_csrf_token": CSRF, "accion": "guardar", "password": clave, "password2": repetida or clave,
+    })
 
 
 # --- Administradores iniciales (ADMIN_INICIALES) -------------------------------
@@ -191,23 +193,30 @@ def test_recuperar_envia_enlace_con_public_url_y_permite_crear_contraseña(app, 
     assert buzon.mensajes[-1].rcpt_tos == ["nuevo@pruebas.coop"]
     assert "Cree su contraseña" in msg["Subject"]
     enlace = enlace_del_correo(msg)
-    assert enlace.startswith("https://estatutos.pruebas/estatutos/admin/clave/")
-    ruta = enlace[len("https://estatutos.pruebas/estatutos"):]
-    token = ruta.rsplit("/", 1)[1]
+    # El token va en el fragmento: el navegador no lo envía y no queda en los logs de acceso.
+    assert enlace.startswith("https://estatutos.pruebas/estatutos/admin/clave#t=")
+    token = enlace.split("#t=", 1)[1]
     # Solo se guarda el hash del token.
     assert db.execute("SELECT COUNT(*) FROM admin_password_tokens WHERE token_hash = ?", (token,)).fetchone()[0] == 0
 
     c = nuevo_cliente(app)
-    pagina = c.get(ruta)
+    pagina = c.get("/admin/clave")  # la URL que pide el navegador no lleva el token
+    html = pagina.get_data(as_text=True)
     assert pagina.status_code == 200 and pagina.headers["Referrer-Policy"] == "no-referrer"
+    assert "abrir-enlace.js" in html and 'name="accion" value="abrir"' in html
+    r = abrir_enlace(c, token)
+    assert r.status_code == 303 and r.headers["Location"].endswith("/admin/clave")
     with c.session_transaction() as s:
-        s["_csrf_token"] = CSRF
-    r = c.post(ruta, data={"_csrf_token": CSRF, "password": "corta1", "password2": "corta1"})
+        assert token not in str(dict(s))  # la sesión guarda el id del enlace, no el token
+    pagina = c.get("/admin/clave")
+    assert pagina.status_code == 200 and "Cree su contraseña" in pagina.get_data(as_text=True)
+    r = guardar_clave(c, "corta1")
     assert r.status_code == 422 and "al menos 10 caracteres" in r.get_data(as_text=True)
-    r = c.post(ruta, data={"_csrf_token": CSRF, "password": "Nueva-clave-789", "password2": "Nueva-clave-789"})
+    r = guardar_clave(c, "Nueva-clave-789")
     assert r.status_code == 302 and r.headers["Location"].endswith("/admin")
     # Un solo uso.
-    assert c.get(ruta).status_code == 404
+    c = nuevo_cliente(app)
+    assert abrir_enlace(c, token).status_code == 404
     _, r = ingresar_panel(app, "nuevo@pruebas.coop", "Nueva-clave-789")
     assert r.headers["Location"].endswith("/admin/dashboard")
 
@@ -221,17 +230,59 @@ def test_recuperar_con_correo_desconocido_responde_igual_y_no_envia(app, buzon):
     assert len(buzon.mensajes) == antes
 
 
-def test_enlace_vencido_o_reemplazado_no_sirve(app, db):
+def test_pedir_otro_enlace_no_anula_el_vigente_y_usar_uno_anula_todos(app, db):
     uid = usuario_panel(app, "vence@pruebas.coop")
     with app.app.test_request_context():
-        viejo = app.emitir_token_clave(uid, "recuperacion")
-        nuevo = app.emitir_token_clave(uid, "recuperacion")
+        primero = app.emitir_token_clave(uid, "recuperacion")
+        segundo = app.emitir_token_clave(uid, "recuperacion")
+    # Un tercero que pida enlaces con el correo ajeno no deja sin servir el que ya llegó.
     c = nuevo_cliente(app)
-    assert c.get(f"/admin/clave/{viejo}").status_code == 404  # reemplazado por uno más reciente
-    assert c.get(f"/admin/clave/{nuevo}").status_code == 200
+    assert abrir_enlace(c, primero).status_code == 303
+    assert guardar_clave(c, "Primera-clave-123").status_code == 302
+    c = nuevo_cliente(app)
+    assert abrir_enlace(c, segundo).status_code == 404
+
+
+def test_enlace_vencido_no_sirve(app, db):
+    uid = usuario_panel(app, "vence2@pruebas.coop")
+    with app.app.test_request_context():
+        token = app.emitir_token_clave(uid, "recuperacion")
+    c = nuevo_cliente(app)
+    assert abrir_enlace(c, token).status_code == 303
     db.execute("UPDATE admin_password_tokens SET expires_at = '2000-01-01T00:00:00' WHERE user_id = ?", (uid,))
     db.commit()
-    assert c.get(f"/admin/clave/{nuevo}").status_code == 404
+    # Ya abierto en la sesión, tampoco sirve al vencer.
+    assert c.get("/admin/clave").status_code == 200  # vuelve a la página que lee el enlace
+    assert guardar_clave(c, "Otra-clave-456").status_code == 404
+    assert abrir_enlace(nuevo_cliente(app), token).status_code == 404
+
+
+def test_enlace_anterior_con_token_en_la_ruta_sigue_sirviendo(app):
+    uid = usuario_panel(app, "anterior@pruebas.coop")
+    with app.app.test_request_context():
+        token = app.emitir_token_clave(uid, "recuperacion")
+    c = nuevo_cliente(app)
+    r = c.get(f"/admin/clave/{token}")
+    assert r.status_code == 303 and r.headers["Location"].endswith("/admin/clave")
+    assert r.headers["Referrer-Policy"] == "no-referrer"
+    assert guardar_clave(c, "Anterior-clave-123").status_code == 302
+    assert nuevo_cliente(app).get(f"/admin/clave/{token}").status_code == 404
+
+
+def test_definir_la_clave_levanta_el_bloqueo_por_correo(app, buzon):
+    usuario_panel(app, "bloqueada@pruebas.coop")
+    for _ in range(5):  # un tercero agota los intentos de esta cuenta
+        ingresar_panel(app, "bloqueada@pruebas.coop", "mala-clave-123")
+    _, r = ingresar_panel(app, "bloqueada@pruebas.coop")
+    assert r.status_code == 429 and "Espere 15 minutos" in r.get_data(as_text=True)
+    uid = usuario_panel(app, "bloqueada@pruebas.coop")
+    with app.app.test_request_context():
+        token = app.emitir_token_clave(uid, "recuperacion")
+    c = nuevo_cliente(app)
+    abrir_enlace(c, token)
+    assert guardar_clave(c, "Recuperada-clave-123").status_code == 302
+    _, r = ingresar_panel(app, "bloqueada@pruebas.coop", "Recuperada-clave-123")
+    assert r.status_code == 302 and r.headers["Location"].endswith("/admin/dashboard")
 
 
 # --- Usuarios ----------------------------------------------------------------------
@@ -383,3 +434,44 @@ def test_enter_en_un_campo_no_registra_una_decision(app, admin, db):
     formulario = html[html.index('id="decision"'):]
     primer_boton = re.search(r"<button[^>]*>", formulario).group(0)
     assert "disabled" in primer_boton
+
+
+# --- Pista de auditoría del panel (BD-08) ------------------------------------------
+
+def acciones(db, accion):
+    return db.execute(
+        "SELECT usuario_id, detalle FROM admin_audit WHERE accion = ? ORDER BY id", (accion,)
+    ).fetchall()
+
+
+def test_las_acciones_del_panel_quedan_con_usuario_y_fecha(app, admin, db):
+    uid = db.execute("SELECT id FROM admin_users WHERE correo = 'panel-admin@pruebas.coop'").fetchone()[0]
+    admin.post("/admin/configuracion", data={"_csrf_token": CSRF, "statute_title": "Estatuto de prueba auditada"})
+    otro = usuario_panel(app, "auditado@pruebas.coop", rol="comision")
+    admin.post(f"/admin/usuarios/{otro}/rol", data={"_csrf_token": CSRF, "rol": "admin"})
+    admin.get("/admin/exportar.xlsx")
+    assert acciones(db, "configuracion_modificada")[-1] == (uid, "campos=statute_title")
+    assert acciones(db, "perfil_cambiado")[-1] == (uid, f"usuario={otro} comision->admin")
+    assert acciones(db, "exportacion_excel")[-1][0] == uid
+    fecha = db.execute("SELECT created_at FROM admin_audit ORDER BY id DESC LIMIT 1").fetchone()[0]
+    assert len(fecha) == 19 and fecha[4] == "-"
+
+
+def test_el_ingreso_y_la_decision_quedan_registrados(app, db):
+    uid = usuario_panel(app, "decide@pruebas.coop", rol="comision")
+    c, _ = ingresar_panel(app, "decide@pruebas.coop")
+    pid = crear_propuesta(db)
+    decidir(c, pid, "aceptada")
+    assert acciones(db, "ingreso")[-1] == (uid, "rol=comision")
+    assert acciones(db, "decision_propuesta")[-1] == (uid, f"propuesta={pid} pendiente->aceptada")
+
+
+def test_la_pista_de_auditoria_es_de_solo_insercion(app, admin, db):
+    import sqlite3
+
+    admin.post("/admin/configuracion", data={"_csrf_token": CSRF, "statute_title": "Otro título"})
+    with pytest.raises(sqlite3.DatabaseError, match="solo inserción"):
+        db.execute("UPDATE admin_audit SET accion = 'otra'")
+    with pytest.raises(sqlite3.DatabaseError, match="solo inserción"):
+        db.execute("DELETE FROM admin_audit")
+    db.rollback()

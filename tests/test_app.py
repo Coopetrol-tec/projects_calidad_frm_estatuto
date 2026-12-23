@@ -122,7 +122,7 @@ def test_validacion_documento(app, base, valor, ingresa):
     c = nuevo_cliente(app)
     html = ingresar(c, valor, "2015-06-15").get_data(as_text=True)
     with c.session_transaction() as s:
-        assert bool(s.get("member_cedula")) is ingresa
+        assert bool(s.get("member_sid")) is ingresa
     if not ingresa:
         assert "solo admite números" in html
 
@@ -158,7 +158,7 @@ def test_finalizar_envia_un_correo_consolidado(app, base, referencia, buzon, db)
     assert "<b>con html</b>" not in html_correo
     assert esperar(lambda: ultima_notificacion(db)[0] == "enviado")
     with c.session_transaction() as s:
-        assert "member_cedula" not in s
+        assert "member_sid" not in s
 
 
 def test_doble_clic_no_duplica(app, base, referencia, buzon):
@@ -407,3 +407,136 @@ def test_resolver_referencia(app):
     assert app.resolve_statute_reference(estructura, {"capitulo": "Cap I", "articulo": "05"}) is None
     assert app.resolve_statute_reference(estructura, {}) is None
     assert app.resolve_statute_reference({"items": []}, referencia) is None
+
+
+# --- Sesión del asociado en el servidor (SEC-07) ------------------------------
+
+def test_la_cookie_no_lleva_datos_del_asociado(app, base):
+    c = nuevo_cliente(app)
+    ingresar(c, "111", "2015-06-15")
+    with c.session_transaction() as s:
+        datos = dict(s)
+    assert set(datos) <= {"member_sid", "_csrf_token", "_permanent", "_flashes"}
+    assert "member_sid" in datos
+    texto = str(datos)
+    assert "111" not in texto and "Ana" not in texto and "2015" not in texto
+
+
+def test_salir_revoca_la_sesion_aunque_se_conserve_la_cookie(app, base):
+    c = nuevo_cliente(app)
+    ingresar(c, "111", "2015-06-15")
+    with c.session_transaction() as s:
+        copia = dict(s)
+    assert c.get("/propuesta").status_code == 200
+    c.post("/salir", data={"_csrf_token": CSRF})
+    with c.session_transaction() as s:  # alguien reutiliza la cookie copiada
+        s.update(copia)
+    r = c.get("/propuesta")
+    assert r.status_code == 302 and r.headers["Location"].endswith("/")
+
+
+def test_la_sesion_vence_por_inactividad(app, base, db):
+    c = nuevo_cliente(app)
+    ingresar(c, "111", "2015-06-15")
+    db.execute("UPDATE member_sessions SET ultimo_uso = ultimo_uso - ?", (app.MIEMBRO_INACTIVIDAD + 5,))
+    db.commit()
+    assert c.get("/propuesta").status_code == 302
+
+
+# --- Límites de intentos persistentes (SEC-03) --------------------------------
+
+def test_cinco_fallos_bloquean_la_cedula_en_cualquier_worker(app, base, db):
+    for _ in range(5):
+        html = ingresar(nuevo_cliente(app), "111", "2000-01-01").get_data(as_text=True)
+    # Con la fecha correcta, desde otro navegador: sigue bloqueada.
+    c = nuevo_cliente(app)
+    html = ingresar(c, "111", "2015-06-15").get_data(as_text=True)
+    assert "Demasiados intentos de validación. Espere 15 minutos" in html
+    with c.session_transaction() as s:
+        assert "member_sid" not in s
+    # El bloqueo está en la base (no en la memoria del proceso) y sin la cédula legible.
+    filas = db.execute("SELECT clave FROM limites_intentos WHERE ambito = 'asociado_cedula'").fetchall()
+    assert filas and all("111" != f[0] and len(f[0]) == 64 for f in filas)
+    with app.app.test_request_context():
+        otro_worker = app.AttemptLimiter("asociado_cedula", 5, 15 * 60)
+        assert otro_worker.is_blocked("111")
+        assert not otro_worker.is_blocked("222")
+
+
+def test_la_espera_crece_con_cada_bloqueo_hasta_el_maximo(app, db):
+    with app.app.test_request_context():
+        limite = app.AttemptLimiter("prueba_creciente", 2, 60, max_block_seconds=150)
+        esperas = []
+        for _ in range(4):
+            assert limite.register_failure("x") == 0
+            esperas.append(limite.register_failure("x"))
+            assert limite.is_blocked("x")
+            # Termina el bloqueo (sin esperar de verdad).
+            db.execute("UPDATE limites_intentos SET bloqueado_hasta = bloqueado_hasta - 1000, "
+                       "ventana_inicio = ventana_inicio - 1000 WHERE ambito = 'prueba_creciente'")
+            db.commit()
+            assert not limite.is_blocked("x")
+        assert esperas == [60, 120, 150, 150]
+        limite.reset("x")
+        assert db.execute("SELECT COUNT(*) FROM limites_intentos WHERE ambito = 'prueba_creciente'").fetchone()[0] == 0
+
+
+def test_fallos_fuera_de_la_ventana_no_suman(app, db):
+    with app.app.test_request_context():
+        limite = app.AttemptLimiter("prueba_ventana", 2, 60)
+        limite.register_failure("y")
+        db.execute("UPDATE limites_intentos SET ventana_inicio = ventana_inicio - 61 WHERE ambito = 'prueba_ventana'")
+        db.commit()
+        assert limite.register_failure("y") == 0
+        assert not limite.is_blocked("y")
+
+
+@pytest.mark.parametrize("segundos, texto", [
+    (1, "1 minuto"), (60, "1 minuto"), (61, "2 minutos"), (900, "15 minutos"),
+    (3600, "1 hora"), (3660, "1 hora y 1 minuto"), (7500, "2 horas y 5 minutos"),
+])
+def test_texto_espera(app, segundos, texto):
+    assert app.texto_espera(segundos) == texto
+
+
+# --- Cuota diaria, modo de carga y tamaño del cuerpo (FUN-04, FUN-05, SEC-15) --
+
+def test_cuota_diaria_de_propuestas(app, base, db, referencia, monkeypatch):
+    hoy = db.execute(
+        "SELECT COUNT(*) FROM proposals WHERE cedula = '1020304050' AND created_at >= date('now', 'localtime')"
+    ).fetchone()[0]
+    monkeypatch.setattr(app, "MAX_PROPUESTAS_DIA", hoy + 2)
+    c = nuevo_cliente(app)
+    ingresar(c, "1020304050", "2015-06-15")
+    assert enviar(c, referencia).status_code == 200
+    assert enviar(c, referencia).status_code == 200
+    antes = total_propuestas(db)
+    r = enviar(c, referencia)
+    assert r.status_code == 422
+    assert r.get_json()["errors"] == [
+        f"Alcanzó el máximo de {hoy + 2} propuestas por día. Podrá registrar más a partir de mañana."]
+    assert total_propuestas(db) == antes
+
+
+def test_modo_de_carga_invalido_no_toca_la_base(admin, base, db):
+    antes = db.execute("SELECT COUNT(*) FROM associates").fetchone()[0]
+    html = cargar_base(admin, "cedula;nombre;fecha_expedicion\n999;Nuevo;01/01/2001\n", modo="borrar").get_data(as_text=True)
+    assert "Seleccione un modo de carga válido." in html
+    assert db.execute("SELECT COUNT(*) FROM associates").fetchone()[0] == antes
+
+
+def test_cuerpo_grande_en_ruta_publica_recibe_413(app):
+    c = nuevo_cliente(app)
+    r = c.post("/validar", data={"_csrf_token": CSRF, "cedula": "1", "relleno": "x" * (2 * 1024 * 1024)})
+    assert r.status_code == 413
+    assert "demasiado grande" in r.get_data(as_text=True)
+
+
+def test_la_carga_de_la_base_admite_archivos_grandes(app, admin, db):
+    filas = "".join(f"{900000000 + i};Persona {i};01/01/2001\n" for i in range(25000))
+    contenido = "cedula;nombre;fecha_expedicion\n" + filas
+    assert len(contenido.encode("utf-8")) > app.MAX_CUERPO_FORMULARIO
+    html = cargar_base(admin, contenido, modo="agregar").get_data(as_text=True)
+    assert "Base actualizada: 25000" in html
+    db.execute("DELETE FROM associates WHERE cedula LIKE '9000%' AND nombre LIKE 'Persona %'")
+    db.commit()
