@@ -95,20 +95,20 @@ function Protect-Respaldo([string]$Entrada, [string]$Salida, [string]$Secreto) {
     $aes.KeySize = 256; $aes.Key = $claves.Cifrado; $aes.IV = $iv
     $aes.Mode = [System.Security.Cryptography.CipherMode]::CBC
     $aes.Padding = [System.Security.Cryptography.PaddingMode]::PKCS7
-    $salida = [IO.File]::Open($Salida, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-    $entrada = $null; $cifrador = $null
+    $flujoSalida = [IO.File]::Open($Salida, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    $flujoEntrada = $null; $cifrador = $null
     try {
-        $salida.Write($cabecera, 0, $cabecera.Length)
-        $salida.Write((New-Object byte[] 32), 0, 32)   # el HMAC se escribe al final
+        $flujoSalida.Write($cabecera, 0, $cabecera.Length)
+        $flujoSalida.Write((New-Object byte[] 32), 0, 32)   # el HMAC se escribe al final
         $cifrador = New-Object System.Security.Cryptography.CryptoStream(
-            $salida, $aes.CreateEncryptor(), [System.Security.Cryptography.CryptoStreamMode]::Write)
-        $entrada = [IO.File]::OpenRead($Entrada)
-        $entrada.CopyTo($cifrador)
+            $flujoSalida, $aes.CreateEncryptor(), [System.Security.Cryptography.CryptoStreamMode]::Write)
+        $flujoEntrada = [IO.File]::OpenRead($Entrada)
+        $flujoEntrada.CopyTo($cifrador)
         $cifrador.FlushFinalBlock()
     } finally {
-        if ($entrada) { $entrada.Dispose() }
+        if ($flujoEntrada) { $flujoEntrada.Dispose() }
         if ($cifrador) { $cifrador.Dispose() }
-        $salida.Dispose(); $aes.Dispose()
+        $flujoSalida.Dispose(); $aes.Dispose()
     }
     $mac = Get-HmacRespaldo $Salida $claves.Autenticacion $cabecera
     $fs = [IO.File]::Open($Salida, [IO.FileMode]::Open, [IO.FileAccess]::Write, [IO.FileShare]::None)
@@ -132,18 +132,18 @@ function Unprotect-Respaldo([string]$Entrada, [string]$Salida, [string]$Secreto)
     $aes.KeySize = 256; $aes.Key = $claves.Cifrado; $aes.IV = [byte[]]$cabecera[24..39]
     $aes.Mode = [System.Security.Cryptography.CipherMode]::CBC
     $aes.Padding = [System.Security.Cryptography.PaddingMode]::PKCS7
-    $entrada = [IO.File]::OpenRead($Entrada)
-    $descifrador = $null; $salida = $null
+    $flujoEntrada = [IO.File]::OpenRead($Entrada)
+    $descifrador = $null; $flujoSalida = $null
     try {
-        $entrada.Seek($Script:RespaldoCabecera, [IO.SeekOrigin]::Begin) | Out-Null
+        $flujoEntrada.Seek($Script:RespaldoCabecera, [IO.SeekOrigin]::Begin) | Out-Null
         $descifrador = New-Object System.Security.Cryptography.CryptoStream(
-            $entrada, $aes.CreateDecryptor(), [System.Security.Cryptography.CryptoStreamMode]::Read)
-        $salida = [IO.File]::Open($Salida, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-        $descifrador.CopyTo($salida)
+            $flujoEntrada, $aes.CreateDecryptor(), [System.Security.Cryptography.CryptoStreamMode]::Read)
+        $flujoSalida = [IO.File]::Open($Salida, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        $descifrador.CopyTo($flujoSalida)
     } finally {
-        if ($salida) { $salida.Dispose() }
+        if ($flujoSalida) { $flujoSalida.Dispose() }
         if ($descifrador) { $descifrador.Dispose() }
-        $entrada.Dispose(); $aes.Dispose()
+        $flujoEntrada.Dispose(); $aes.Dispose()
     }
 }
 

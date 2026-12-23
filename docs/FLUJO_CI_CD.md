@@ -134,9 +134,10 @@ que aprueba el administrador. `.github/CODEOWNERS` exige además su revisión en
 scripts de despliegue, contenedores y dependencias.
 
 **c) `solo main y develop`**
-- *Target branches*: *Include all branches*; *Exclude by pattern* `main` y `develop`.
-- *Bypass list*: **Repository admin** (por si alguna vez se necesita una rama de emergencia) y la
-  app **Dependabot** (crea las ramas de sus PR de actualización).
+- *Target branches*: *Include all branches*; *Exclude by pattern* `main`, `develop` y
+  `dependabot/**` (ramas de los PR de actualización de Dependabot; en una cuenta personal GitHub no
+  admite la app como excepción).
+- *Bypass list*: **Repository admin** (por si alguna vez se necesita una rama de emergencia).
 - Reglas: **Restrict creations**.
 
 ## 5. Colaboradores — *Settings → Collaborators*
@@ -148,8 +149,10 @@ de las dos ramas sin la aprobación del administrador.
 ## 5b. Seguridad del código — *Settings → Code security*
 
 Active **Secret scanning** con **Push protection** (rechaza un push que contenga una contraseña o
-token reconocible), **Dependabot alerts** y **Dependabot security updates**. `.github/dependabot.yml`
-programa además PR de actualización hacia `develop` para pip, las acciones y las imágenes Docker.
+token reconocible) y **Dependabot alerts**. Deje **sin** activar *Dependabot security updates*: sus
+PR siempre apuntan a `main`, que solo acepta PR desde `develop`. Las actualizaciones llegan por los
+PR hacia `develop` que programa `.github/dependabot.yml` (pip, acciones e imágenes Docker); ante una
+alerta urgente, actualice la dependencia en `develop` sin esperar el PR semanal.
 
 ## 6. Runners self-hosted
 
