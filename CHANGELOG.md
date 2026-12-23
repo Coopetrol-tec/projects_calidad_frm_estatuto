@@ -4,6 +4,13 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 `coopetrol/estatutos:X.Y.Z`. Para volver a una versión anterior ver
 "Volver a una versión anterior" en `DESPLIEGUE_DOCKER.md`.
 
+## Sin publicar
+
+- `deploy\probar-restauracion.ps1`: si PostgreSQL está en el mismo servidor, entra por `127.0.0.1`
+  (antes usaba la dirección de `DATABASE_URL`, que `pg_hba.conf` no admite para `postgres`).
+- Los mensajes de las herramientas de PostgreSQL ya no salen con caracteres cambiados en Windows
+  PowerShell (`fall¾` en lugar de `falló`).
+
 ## 1.4.0 — 2026-12-23
 
 - **Límites de intentos compartidos y persistentes**: los intentos fallidos de validación del

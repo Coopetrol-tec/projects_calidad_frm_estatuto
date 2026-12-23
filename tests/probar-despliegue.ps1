@@ -103,6 +103,14 @@ Ok ($d.Servidor -eq "172.26.144.1" -and $d.Puerto -eq 5433 -and $d.Base -eq "est
 $d = Get-DestinoPg "postgres://usr:a:b@host/db_emp"
 Ok ($d.Servidor -eq "host" -and $d.Puerto -eq 5432 -and $d.Base -eq "db_emp") "destino: puerto por defecto"
 Ok (Rechaza { Get-DestinoPg "postgresql://host:5432" } "formato") "destino: sin base se rechaza"
+Ok ((Test-DireccionLocal "127.0.0.1") -and (Test-DireccionLocal "localhost")) "local: 127.0.0.1 y localhost"
+Ok (Test-DireccionLocal ([Environment]::MachineName)) "local: nombre del equipo"
+$ipPropia = [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() |
+    ForEach-Object { $_.GetIPProperties().UnicastAddresses } | ForEach-Object { $_.Address } |
+    Where-Object { $_.AddressFamily -eq "InterNetwork" -and -not [Net.IPAddress]::IsLoopback($_) } |
+    Select-Object -First 1
+if ($ipPropia) { Ok (Test-DireccionLocal $ipPropia.ToString()) "local: IP de una interfaz propia ($ipPropia)" }
+Ok (-not (Test-DireccionLocal "203.0.113.10") -and -not (Test-DireccionLocal "db.example.org")) "local: dirección ajena no es local"
 
 Remove-Item $tmp -Recurse -Force
 Write-Host "Fallos: $script:fallos"

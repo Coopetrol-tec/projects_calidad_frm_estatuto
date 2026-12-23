@@ -42,11 +42,34 @@ function Get-DestinoPg([string]$Url) {
     }
 }
 
+# Indica si un servidor es este mismo equipo: localhost, su nombre o una IP de sus interfaces (por
+# ejemplo, la del adaptador de Docker por la que entran los contenedores). pg_hba.conf suele admitir
+# al usuario administrador de PostgreSQL solo por la dirección local.
+function Test-DireccionLocal([string]$Servidor) {
+    if ($Servidor -in @("localhost", "127.0.0.1", "::1", [Environment]::MachineName)) { return $true }
+    try {
+        $propias = [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() |
+            ForEach-Object { $_.GetIPProperties().UnicastAddresses } |
+            ForEach-Object { $_.Address.ToString() }
+    } catch { return $false }
+    return ($Servidor -in @($propias))
+}
+
 # Ejecuta un comando nativo sin que su salida de error lo convierta en error fatal (PowerShell 5.1
 # con ErrorActionPreference=Stop); el resultado se comprueba después con $LASTEXITCODE.
+# En Windows PowerShell, la salida se lee con la página de códigos ANSI del sistema (la que usan las
+# herramientas de PostgreSQL) y no con la de la consola: si no, «falló» se lee «fall¾».
 function Invoke-Nativo([scriptblock]$Bloque) {
     $previo = $ErrorActionPreference; $ErrorActionPreference = "Continue"
-    try { & $Bloque } finally { $ErrorActionPreference = $previo }
+    $codificacion = $null
+    if ($PSVersionTable.PSEdition -ne "Core") {
+        try { $codificacion = [Console]::OutputEncoding; [Console]::OutputEncoding = [Text.Encoding]::Default }
+        catch { $codificacion = $null }   # sin consola (tarea programada): se deja como está
+    }
+    try { & $Bloque } finally {
+        $ErrorActionPreference = $previo
+        if ($codificacion) { try { [Console]::OutputEncoding = $codificacion } catch { } }
+    }
 }
 
 # Ruta de pg_dump / pg_restore: la del PATH o la de la instalación de PostgreSQL más reciente.

@@ -154,6 +154,10 @@ sudo deploy/qa.sh revertir            # vuelve a la versión anterior (o: revert
   base temporal y deja un acta con los tiempos en `C:\ProgramData\EstatutosRespaldo\actas`. No toca
   la base de la aplicación. Agregue `-Instancia empleados` para la otra base.
 
+  Si PostgreSQL está en el mismo servidor, el script entra por `127.0.0.1`: `pg_hba.conf` admite al
+  usuario `postgres` solo por la dirección local, no por la del adaptador de Docker que usa la
+  aplicación. Con otra configuración, indique la dirección con `-Servidor`.
+
 ### Logs
 
 | Dónde | Qué | Retención |

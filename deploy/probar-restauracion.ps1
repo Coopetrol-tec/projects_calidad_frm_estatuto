@@ -14,7 +14,9 @@
 #   -Instancia empleados      prueba la base de empleados (por defecto, produccion)
 #   -Archivo <ruta.dump.enc>  un respaldo concreto
 #   -UsuarioAdmin postgres    usuario de PostgreSQL que puede crear y borrar bases (pide la contraseña)
-#   -Servidor / -Puerto       si el usuario administrador entra por otra dirección que la aplicación
+#   -Servidor / -Puerto       dirección por la que entra el usuario administrador. Por defecto, la de
+#                             DATABASE_URL; si es de este mismo servidor (p. ej. la IP del adaptador de
+#                             Docker), 127.0.0.1, porque pg_hba.conf suele admitir a postgres solo ahí.
 param(
     [ValidateSet("produccion", "empleados")][string]$Instancia = "produccion",
     [string]$AppDir = (Split-Path $PSScriptRoot -Parent),
@@ -35,7 +37,9 @@ $envFile = Join-Path $AppDir $(if ($Instancia -eq "empleados") { ".env.empleados
 if (-not (Test-Path $envFile)) { Fallar "No existe $envFile." }
 if ((Get-ValorEnv $envFile "DB_ENGINE") -notmatch '^postgres') { Fallar "$Instancia no usa PostgreSQL." }
 try { $origen = Get-DestinoPg (Get-ValorEnv $envFile "DATABASE_URL") } catch { Fallar $_.Exception.Message }
-if (-not $Servidor) { $Servidor = $origen.Servidor }
+if (-not $Servidor) {
+    $Servidor = if (Test-DireccionLocal $origen.Servidor) { "127.0.0.1" } else { $origen.Servidor }
+}
 if (-not $Puerto) { $Puerto = $origen.Puerto }
 $psql = Find-HerramientaPg "psql"
 $pgRestore = Find-HerramientaPg "pg_restore"
