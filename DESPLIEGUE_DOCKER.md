@@ -164,6 +164,8 @@ Cada versión queda como imagen `coopetrol/estatutos:windows-<versión>` (el nú
 `VERSION`). Antes de reemplazar el contenedor el script respalda la base: SQLite dentro del volumen
 `estatuto_instance` (`respaldo_<fecha>_antes_de_<versión>.db`) o PostgreSQL con `pg_dump` en
 `backups\` si está instalado. Si la versión nueva no responde, vuelve sola a la anterior.
+Tras un despliegue correcto conserva, por instancia, las 5 imágenes de versión más recientes
+(además de la actual y la anterior) y los 20 respaldos de base más recientes; borra los demás.
 
 #### Volver a una versión anterior
 

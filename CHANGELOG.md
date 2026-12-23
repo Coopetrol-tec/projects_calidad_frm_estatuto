@@ -4,6 +4,17 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 `coopetrol/estatutos:X.Y.Z`. Para volver a una versión anterior ver
 "Versiones y reversión" en `DESPLIEGUE_DOCKER.md`.
 
+## 1.2.3 — 2026-12-23
+
+- La aplicación no cambia: esta versión prepara el despliegue automático.
+- `deploy/qa/instalar-runner.sh` y `deploy/instalar-runner-produccion.ps1`: instalan el runner de
+  GitHub Actions de QA y de producción (versión fija con checksum verificado, servicio y, en QA,
+  el permiso de despliegue). Comprueban antes de tocar nada que el servidor esté listo.
+- `actualizar.ps1`: tras un despliegue correcto conserva las 5 imágenes de versión más recientes
+  de la instancia (más la actual y la anterior) y los 20 respaldos de base más recientes, como QA.
+- CI: valida la sintaxis de los scripts de PowerShell y que los que tienen tildes lleven BOM
+  (Windows PowerShell 5.1 los leería mal).
+
 ## 1.2.2 — 2026-12-23
 
 - Corrección: ningún apartado del Capítulo VIII se podía proponer ("La referencia seleccionada no

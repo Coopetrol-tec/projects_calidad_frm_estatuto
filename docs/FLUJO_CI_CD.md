@@ -129,40 +129,35 @@ hacer push a `develop` y abrir PR, pero no modificar `main`.
 
 Los servidores están en la red interna; el runner solo abre conexiones salientes hacia GitHub.
 El token de registro se obtiene en *Settings → Actions → Runners → New self-hosted runner* (vence
-en una hora). Use los comandos de descarga que muestra esa página (versión actual del runner) y
-reemplace la configuración por la de abajo.
+en una hora). Cada script descarga el runner (versión fija, con verificación del checksum), lo
+registra como servicio y comprueba antes de tocar nada que el servidor esté listo.
 
 ### 6.1 QA (Linux, servidor 192.168.252.59, usuario `pqrs`)
 
 ```bash
-mkdir -p ~/actions-runner-estatutos && cd ~/actions-runner-estatutos
-# Descargar y descomprimir el runner con los comandos de la página de GitHub, luego:
-./config.sh --url https://github.com/Coopetrol-tec/projects_calidad_frm_estatuto \
-  --token <TOKEN> --name estatutos-qa --labels estatutos-qa --work _work --unattended
-sudo ./svc.sh install pqrs && sudo ./svc.sh start
-
-# Permiso para desplegar sin contraseña, limitado a un único script propiedad de root:
 cd ~/estatutos-qa
-sudo install -o root -g root -m 0755 deploy/qa/estatutos-qa-deploy /usr/local/sbin/estatutos-qa-deploy
-echo 'pqrs ALL=(root) NOPASSWD: /usr/local/sbin/estatutos-qa-deploy' | sudo tee /etc/sudoers.d/estatutos-qa
-sudo chmod 0440 /etc/sudoers.d/estatutos-qa && sudo visudo -c
+git fetch https://github.com/Coopetrol-tec/projects_calidad_frm_estatuto.git develop
+git checkout --detach FETCH_HEAD
+bash deploy/qa/instalar-runner.sh <TOKEN>     # pide la contraseña de sudo una vez
 ```
 
-Si `deploy/qa/estatutos-qa-deploy` cambia en el repositorio, repita el `install` (el que se
-ejecuta es la copia en `/usr/local/sbin`, que el runner no puede modificar).
+Además del runner (`~/actions-runner-estatutos`), el script instala el permiso de despliegue:
+sudo sin contraseña solo para `/usr/local/sbin/estatutos-qa-deploy`, copia de root que el runner
+no puede modificar. Si `deploy/qa/estatutos-qa-deploy` cambia en el repositorio, reinstálelo:
+`sudo install -o root -g root -m 0755 deploy/qa/estatutos-qa-deploy /usr/local/sbin/estatutos-qa-deploy`.
 
 ### 6.2 Producción (Windows, PowerShell como Administrador)
 
 ```powershell
-mkdir C:\actions-runner-estatutos; cd C:\actions-runner-estatutos
-# Descargar y descomprimir el runner con los comandos de la página de GitHub, luego:
-.\config.cmd --url https://github.com/Coopetrol-tec/projects_calidad_frm_estatuto `
-  --token <TOKEN> --name estatutos-prod --labels estatutos-prod --work _work `
-  --runasservice --windowslogonaccount ".\Administrador" --windowslogonpassword "<clave>"
+cd C:\Users\Administrador\Documents\estatutos\Frm_Estatuto
+git fetch origin; git checkout --detach origin/main
+powershell -ExecutionPolicy Bypass -File deploy\instalar-runner-produccion.ps1 -Token <TOKEN>
 ```
 
-El servicio debe correr con la cuenta **Administrador**: es la que tiene permisos de Docker y la
-deploy key (`.ssh\id_estatutos`) con la que el clon del servidor hace `git fetch`.
+El servicio corre con la cuenta **Administrador** (el script pide su contraseña sin mostrarla): es
+la que tiene permisos de Docker y la deploy key (`.ssh\id_estatutos`) con la que el clon del
+servidor hace `git fetch`. Si esa contraseña cambia, actualícela también en el servicio
+`actions.runner.*.estatutos-prod`.
 
 ## 7. Variables y activación — *Settings → Secrets and variables → Actions → Variables*
 
