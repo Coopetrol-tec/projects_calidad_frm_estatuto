@@ -45,7 +45,24 @@ jobs:
         run: python -m compileall -q app.py notificaciones.py seguridad.py serve.py utils
 
       - name: Validar scripts de despliegue
-        run: bash -n deploy/qa.sh && bash -n deploy/qa/estatutos-qa-deploy
+        run: |
+          bash -n deploy/qa.sh
+          bash -n deploy/qa/estatutos-qa-deploy
+          bash -n deploy/qa/instalar-runner.sh
+          # Los .ps1 corren en Windows PowerShell 5.1, que sin BOM lee el UTF-8 como ANSI.
+          for f in $(git ls-files 'deploy/*.ps1'); do
+            if LC_ALL=C grep -q $'[\x80-\xff]' "$f" && [ "$(head -c3 "$f" | od -An -tx1 | tr -d ' \n')" != "efbbbf" ]; then
+              echo "::error file=$f::Tiene caracteres no ASCII y le falta el BOM UTF-8."; exit 1
+            fi
+          done
+          pwsh -NoProfile -Command '
+            $malos = 0
+            foreach ($f in Get-ChildItem deploy -Filter *.ps1 -Recurse) {
+              $errores = $null
+              [System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errores) | Out-Null
+              foreach ($e in $errores) { Write-Host "::error file=$($f.FullName),line=$($e.Extent.StartLineNumber)::$($e.Message)"; $malos++ }
+            }
+            exit $malos'
 
       - name: Ejecutar pruebas
         run: python -m pytest -q tests

@@ -9,7 +9,8 @@
 #
 # Cada versión queda como imagen coopetrol/estatutos:windows-<version> (o qa-win-<version>,
 # empleados-<version>), así volver atrás no exige reconstruir. Antes de reemplazar el
-# contenedor se respalda la base.
+# contenedor se respalda la base. Tras un despliegue correcto se conservan las 5 imágenes de
+# versión más recientes (más la actual y la anterior) y los 20 respaldos más recientes.
 #
 # El archivo de variables (.env.production / .env.qa / .env.empleados) NO viene del repositorio:
 # vive solo en el servidor y este script nunca lo modifica. No lo copie desde el equipo local.
@@ -242,6 +243,36 @@ Set-Content $ActualFile $ver
 # La imagen previa también queda con su versión, para poder volver a ella por número.
 if ($previa -ne "anterior" -and (ImagenExiste $Anterior) -and -not (ImagenExiste "${Repo}:${Prefijo}-$previa")) {
     docker tag $Anterior "${Repo}:${Prefijo}-$previa" | Out-Null
+}
+
+# Limpieza: conserva las $ConservarImagenes imágenes de versión más recientes de este entorno
+# (además de la actual y la anterior) y los $ConservarRespaldos respaldos de base más recientes.
+# Un fallo aquí solo se avisa: la versión nueva ya está desplegada.
+$ConservarImagenes = 5
+$ConservarRespaldos = 20
+$previo = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+try {
+    # docker image ls lista de la imagen más reciente a la más antigua.
+    $protegidas = @("${Prefijo}-$ver", "${Prefijo}-$previa", ($Anterior -replace "^${Repo}:", ""))
+    $sobran = docker image ls $Repo --format "{{.Tag}}" |
+        Where-Object { $_ -like "${Prefijo}-*" -and $protegidas -notcontains $_ } |
+        Select-Object -Skip $ConservarImagenes
+    foreach ($t in $sobran) {
+        docker image rm "${Repo}:$t" 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) { Write-Host "Imagen antigua eliminada: ${Repo}:$t" }
+    }
+    if ($usaPostgres) {
+        Get-ChildItem backups -Filter "${Entorno}_*.sql" -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime -Descending | Select-Object -Skip $ConservarRespaldos |
+            ForEach-Object { Remove-Item $_.FullName -Force; Write-Host "Respaldo antiguo eliminado: $($_.Name)" }
+    } else {
+        $py = "import glob,os; f=sorted(glob.glob(r'C:\app\instance\respaldo_*.db'),key=os.path.getmtime,reverse=True); [os.remove(x) for x in f[${ConservarRespaldos}:]]"
+        docker exec $Contenedor python -c $py 2>&1 | Out-Null
+    }
+} catch {
+    Aviso "No se pudo completar la limpieza de imágenes y respaldos antiguos: $_"
+} finally {
+    $ErrorActionPreference = $previo
 }
 
 # 9. Actualizar el proxy de Tomcat solo si cambió (producción y empleados; QA no usa Tomcat)
