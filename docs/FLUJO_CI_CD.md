@@ -88,18 +88,28 @@ tanto el CI solo ejecuta pruebas y los despliegues se hacen a mano con los scrip
 
 ## 4. Reglas de ramas — *Settings → Rules → Rulesets → New branch ruleset*
 
-Cree tres rulesets con **Enforcement status: Active**.
+Cree cuatro rulesets con **Enforcement status: Active**. `main` usa dos: la excepción del
+administrador solo debe saltar la regla de quién fusiona, nunca las pruebas, y cada excepción
+vale para todo el ruleset en el que se define.
 
-**a) `main protegida`**
+**a) `main protegida`** (sin excepciones)
 - *Target branches*: **Include default branch**.
-- *Bypass list*: **Repository admin**, modo **For pull requests only**.
-- Reglas: **Restrict updates**, **Restrict deletions**, **Block force pushes**,
-  **Require a pull request before merging** (0 aprobaciones) y **Require status checks to pass**
+- *Bypass list*: vacía.
+- Reglas: **Restrict deletions**, **Block force pushes**, **Require a pull request before merging**
+  (0 aprobaciones; *Allowed merge methods*: solo **Merge**) y **Require status checks to pass**
   con `Pruebas` y `Versión nueva`.
 
-  Resultado: nadie hace push directo a `main`. Solo el administrador (`Coopetrol-tec`) puede
-  fusionar PR. Los colaboradores pueden abrir PR, pero no fusionarlos. Si un check falla, GitHub
-  ofrece "bypass": no lo use salvo emergencia.
+**a2) `main: fusiona solo el administrador`**
+- *Target branches*: **Include default branch**.
+- *Bypass list*: **Repository admin**, modo **For pull requests only**.
+- Reglas: **Restrict updates**.
+
+Resultado: nadie hace push directo a `main` y solo el administrador (`Coopetrol-tec`) puede
+fusionar PR; los colaboradores pueden abrirlos, pero no fusionarlos. Por la regla *Restrict updates*,
+cada PR muestra "Merging is blocked — Cannot update this protected ref": el administrador marca
+**Merge without waiting for requirements to be met (bypass rules)** y fusiona. Esa casilla solo
+salta a2; si las pruebas fallan, `main protegida` impide la fusión igual. En una emergencia real,
+desactive temporalmente `main protegida` (*Enforcement status: Disabled*) y vuelva a activarla.
 
 **b) `develop protegida`**
 - *Target branches*: *Include by pattern* `develop`.
