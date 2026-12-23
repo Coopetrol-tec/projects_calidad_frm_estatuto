@@ -34,7 +34,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
 import notificaciones
-from utils.statute_parser import process_statute_pdf
+from utils.statute_parser import PARSER_VERSION, process_statute_pdf
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
@@ -430,9 +430,98 @@ def load_structure():
 def ensure_statute_processed():
     if not STATUTE_PDF.exists():
         return
-    if STATUTE_STRUCTURE.exists() and any(PAGE_IMAGES_DIR.glob("page_*.png")):
+    if not STATUTE_STRUCTURE.exists() or not any(PAGE_IMAGES_DIR.glob("page_*.png")):
+        process_statute_pdf(str(STATUTE_PDF), str(STATUTE_STRUCTURE), str(PAGE_IMAGES_DIR))
         return
-    process_statute_pdf(str(STATUTE_PDF), str(STATUTE_STRUCTURE), str(PAGE_IMAGES_DIR))
+    anterior = load_structure()
+    if int(anterior.get("parser_version") or 0) < PARSER_VERSION:
+        upgrade_statute_structure(anterior)
+
+
+REF_FIELDS = ("capitulo", "articulo", "paragrafo", "numeral", "literal")
+
+
+def _ref_key(source) -> tuple:
+    """Clave comparable de una referencia (ítem del JSON o fila de la base)."""
+    return tuple(_ref_value(source.get(f) if isinstance(source, dict) else source[f]) for f in REF_FIELDS)
+
+
+def map_statute_references(old_items, new_items) -> dict:
+    """Relaciona cada referencia de la estructura anterior con la del ítem que ocupa su misma
+    posición (página e inicio de la zona) en la nueva. Devuelve {clave anterior: valores nuevos}
+    solo para las que cambian. Una clave anterior con más de un destino es ambigua y se omite."""
+    nuevos_por_pagina = {}
+    for item in new_items:
+        if not item.get("continuation") and item.get("region"):
+            nuevos_por_pagina.setdefault(item["page"], []).append(item)
+    destinos = {}
+    for old in old_items:
+        candidatos = nuevos_por_pagina.get(old.get("page"))
+        if old.get("continuation") or not old.get("region") or not candidatos:
+            continue
+        y = old["region"][1]
+        dentro = [n for n in candidatos if n["region"][1] - 2 <= y <= n["region"][3]]
+        nuevo = min(dentro or candidatos, key=lambda n: abs(n["region"][1] - y))
+        destinos.setdefault(_ref_key(old), set()).add(tuple(nuevo.get(f) or "" for f in REF_FIELDS))
+    mapping = {}
+    for clave, opciones in destinos.items():
+        if len(opciones) == 1:
+            valores = next(iter(opciones))
+            if _ref_key(dict(zip(REF_FIELDS, valores))) != clave:
+                mapping[clave] = valores
+    return mapping
+
+
+def migrate_statute_references(mapping, conn=None) -> dict:
+    """Aplica el mapeo a las propuestas y restricciones guardadas, en una sola transacción."""
+    totales = {"proposals": 0, "statute_restrictions": 0}
+    if not mapping:
+        return totales
+    propia = conn is None
+    conn = conn or _connect_database()
+    try:
+        for tabla in totales:
+            filas = _direct_execute(
+                conn, f"SELECT id, capitulo, articulo, paragrafo, numeral, literal FROM {tabla}"
+            ).fetchall()
+            for fila in filas:
+                nuevos = mapping.get(_ref_key(fila))
+                if nuevos:
+                    _direct_execute(
+                        conn,
+                        f"UPDATE {tabla} SET capitulo = ?, articulo = ?, paragrafo = ?, numeral = ?, literal = ? WHERE id = ?",
+                        (*nuevos, fila["id"]),
+                    )
+                    totales[tabla] += 1
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        if propia:
+            conn.close()
+    return totales
+
+
+def upgrade_statute_structure(anterior, structure_path=None, conn=None):
+    """Regenera el JSON con el parser actual (mismo PDF; las imágenes no cambian) y corrige las
+    referencias de propuestas y restricciones. El JSON nuevo reemplaza al anterior solo si la base
+    se actualizó: si algo falla no cambia nada y se reintenta en el siguiente arranque."""
+    structure_path = Path(structure_path or STATUTE_STRUCTURE)
+    temporal = structure_path.with_name(structure_path.stem + ".nuevo.json")
+    try:
+        nueva = process_statute_pdf(str(STATUTE_PDF), str(temporal), str(PAGE_IMAGES_DIR), render_images=False)
+        mapping = map_statute_references(anterior.get("items", []), nueva["items"])
+        totales = migrate_statute_references(mapping, conn)
+        os.replace(temporal, structure_path)
+    finally:
+        temporal.unlink(missing_ok=True)
+    audit_log.info(
+        "Estructura del Estatuto regenerada parser=%s->%s referencias_corregidas=%s propuestas=%s restricciones=%s",
+        anterior.get("parser_version"), PARSER_VERSION, len(mapping),
+        totales["proposals"], totales["statute_restrictions"],
+    )
+    return mapping, totales
 
 
 def admin_guard():

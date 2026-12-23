@@ -4,12 +4,17 @@ from pathlib import Path
 
 import pymupdf
 
-PARSER_VERSION = 3
+# 4: encabezados partidos ("Artículo" + "71.") y parágrafo sin número = "único".
+PARSER_VERSION = 4
 CHAPTER_RE = re.compile(r"^CAP[ÍI]TULO\s+([IVXLCDM]+)\b", re.I)
 ARTICLE_RE = re.compile(r"^Art[íi]culo\s+(\d+)\b", re.I)
 PARAGRAPH_RE = re.compile(r"^PAR[ÁA]GRAFO(?:\s+(\d+))?\b", re.I)
+TRANSITORY_PARAGRAPH_RE = re.compile(r"^PAR[ÁA]GRAFO\s+TRANSITORIO\b", re.I)
 NUMERAL_RE = re.compile(r"^(\d+)\.$")
 LITERAL_RE = re.compile(r"^([A-Z])\.$")
+# Encabezado sin número en su propio fragmento y lo que lo completa a su derecha.
+HEADING_WORD_RE = re.compile(r"^(Art[íi]culo|PAR[ÁA]GRAFO)$", re.I)
+HEADING_TAIL_RE = re.compile(r"^(\d+|TRANSITORIO)[.:]?$", re.I)
 
 
 def _clean(text: str) -> str:
@@ -41,6 +46,40 @@ def _line_records(page):
     return sorted(lines, key=lambda x: (round(x["bbox"][1], 1), x["bbox"][0]))
 
 
+def _join_split_headings(lines):
+    """Une "Artículo" / "PARÁGRAFO" con su número cuando el PDF los trae como dos fragmentos
+    de la misma línea visual ("Artículo" + "71."). Sin esto, "71." se leía como un numeral y el
+    artículo quedaba como una zona vacía; "PARÁGRAFO" + "1." daba un parágrafo sin número más
+    un "Numeral 1"."""
+    joined = []
+    skip = set()
+    for i, line in enumerate(lines):
+        if i in skip:
+            continue
+        if HEADING_WORD_RE.match(line["text"]):
+            for j in range(i + 1, min(i + 3, len(lines))):
+                tail = lines[j]
+                if (
+                    abs(tail["bbox"][1] - line["bbox"][1]) < 2
+                    and tail["bbox"][0] > line["bbox"][0]
+                    and HEADING_TAIL_RE.match(tail["text"])
+                ):
+                    line = {
+                        **line,
+                        "text": f"{line['text']} {tail['text']}",
+                        "bbox": [
+                            min(line["bbox"][0], tail["bbox"][0]),
+                            min(line["bbox"][1], tail["bbox"][1]),
+                            max(line["bbox"][2], tail["bbox"][2]),
+                            max(line["bbox"][3], tail["bbox"][3]),
+                        ],
+                    }
+                    skip.add(j)
+                    break
+        joined.append(line)
+    return joined
+
+
 def _build_markers(doc):
     markers = []
     seen_chapters = set()
@@ -49,7 +88,7 @@ def _build_markers(doc):
 
     for page_index, page in enumerate(doc):
         page_number = page_index + 1
-        lines = _line_records(page)
+        lines = _join_split_headings(_line_records(page))
 
         page_text = page.get_text("text")
         for match in re.finditer(r"(?im)^\s*Art[íi]culo\s+(\d+)\b", page_text):
@@ -99,11 +138,17 @@ def _build_markers(doc):
 
             paragraph = PARAGRAPH_RE.match(text)
             if paragraph:
+                if paragraph.group(1):
+                    value = paragraph.group(1)
+                elif TRANSITORY_PARAGRAPH_RE.match(text):
+                    value = "TRANSITORIO"
+                else:
+                    value = "único"   # "PARÁGRAFO." sin número
                 markers.append({
                     "kind": "paragraph",
                     "page": page_number,
                     "bbox": line["bbox"],
-                    "value": paragraph.group(1) or "TRANSITORIO",
+                    "value": value,
                     "title": "",
                 })
                 continue
@@ -387,14 +432,19 @@ def _build_items(doc, markers):
     return items
 
 
-def process_statute_pdf(pdf_path: str, json_output_path: str, images_dir: str):
+def process_statute_pdf(pdf_path: str, json_output_path: str, images_dir: str, render_images: bool = True):
+    """Genera la estructura (JSON) y las imágenes de página del Estatuto.
+
+    Con render_images=False solo se regenera el JSON y se conservan las imágenes: sirve cuando
+    cambia el parser pero no el PDF (las imágenes no dependen del parser).
+    """
     pdf_path = Path(pdf_path)
     json_path = Path(json_output_path)
     images_path = Path(images_dir)
-    images_path.mkdir(parents=True, exist_ok=True)
-
-    for old in images_path.glob("page_*.png"):
-        old.unlink(missing_ok=True)
+    if render_images:
+        images_path.mkdir(parents=True, exist_ok=True)
+        for old in images_path.glob("page_*.png"):
+            old.unlink(missing_ok=True)
 
     doc = pymupdf.open(pdf_path)
     markers = _build_markers(doc)
@@ -407,9 +457,9 @@ def process_statute_pdf(pdf_path: str, json_output_path: str, images_dir: str):
     for page_index in range(3, doc.page_count):
         page = doc[page_index]
         image_name = f"page_{page_index + 1:03d}.png"
-        image_path = images_path / image_name
-        pix = page.get_pixmap(matrix=matrix, alpha=False)
-        pix.save(str(image_path))
+        if render_images:
+            pix = page.get_pixmap(matrix=matrix, alpha=False)
+            pix.save(str(images_path / image_name))
         pages.append({
             "number": page_index + 1,
             "width": int(round(page.rect.width * zoom)),
