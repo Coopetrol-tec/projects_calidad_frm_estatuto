@@ -831,6 +831,9 @@ TIPOS_CAMBIO = ("Modificación", "Adición", "Eliminación")
 MODALIDADES_PROPUESTA = ("Propuesta individual", "Propuesta de grupo")
 GRUPOS_PROPUESTA = ("Consejo de Administración", "Agencia", "Administración")
 MAX_PROPUESTA = 10000
+# Tope de cada campo de la referencia (capítulo, artículo, ...): solo descarta valores manipulados.
+# Los títulos de capítulo incluyen el nombre completo: el del Capítulo VIII mide 69 caracteres.
+MAX_CAMPO_REFERENCIA = 200
 
 
 @app.route("/propuesta", methods=["GET", "POST"])
@@ -892,7 +895,7 @@ def proposal():
             grupo_propuesta = None
         if len(propuesta_texto) > MAX_PROPUESTA or len(justificacion) > MAX_PROPUESTA:
             errors.append(f"La propuesta y la justificación admiten máximo {MAX_PROPUESTA} caracteres cada una.")
-        if any(len(v) > 60 for v in (capitulo, articulo, paragrafo, numeral, literal)) \
+        if any(len(v) > MAX_CAMPO_REFERENCIA for v in (capitulo, articulo, paragrafo, numeral, literal)) \
                 or len(referencia_texto) > 4000 or len(pagina_raw) > 5:
             errors.append("La referencia seleccionada no es válida. Selecciónela nuevamente en el Estatuto.")
 
