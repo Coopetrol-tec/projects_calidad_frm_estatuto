@@ -4,6 +4,21 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 `coopetrol/estatutos:X.Y.Z`. Para volver a una versión anterior ver
 "Versiones y reversión" en `DESPLIEGUE_DOCKER.md`.
 
+## 1.2.4 — 2026-12-23
+
+- Lectura del Estatuto corregida (parser versión 4):
+  - Artículos 12, 46, 71, 73 y 76: en el PDF "Artículo" y "71." son dos fragmentos de la misma
+    línea, y el formulario mostraba "Artículo 71 · Numeral 71" (más una zona vacía). Ahora es
+    "Artículo 71".
+  - Artículos 54 y 57: "PARÁGRAFO" y "1." partidos daban un "Parágrafo TRANSITORIO" vacío y un
+    "Numeral 1"; ahora son "Parágrafo 1" y "Parágrafo 2", con sus literales.
+  - Los 14 parágrafos sin número aparecían como "Parágrafo TRANSITORIO"; ahora son
+    "Parágrafo único". Solo los 2 parágrafos transitorios reales conservan esa etiqueta.
+- Al arrancar con una estructura de un parser anterior, la aplicación la regenera (sin redibujar
+  las páginas) y corrige la referencia de las propuestas y restricciones ya guardadas; queda en el
+  log de auditoría ("Estructura del Estatuto regenerada"). Si algo falla no cambia nada y lo
+  reintenta en el siguiente arranque. No hace falta volver a cargar el PDF.
+
 ## 1.2.3 — 2026-12-23
 
 - La aplicación no cambia: es la primera versión que se despliega sola. QA se actualiza en cada
