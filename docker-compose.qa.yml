@@ -25,6 +25,10 @@ services:
     image: coopetrol/estatutos:${APP_VERSION:-qa}
     restart: unless-stopped
     env_file: .env.qa
+    environment:
+      # QA se publica directo en el puerto 8546, sin proxy delante: si la app confiara en
+      # X-Forwarded-For, cualquier cliente podría falsear su IP y eludir los límites de intentos.
+      BEHIND_PROXY: "false"
     depends_on:
       db:
         condition: service_healthy

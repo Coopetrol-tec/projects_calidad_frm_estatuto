@@ -30,6 +30,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path $PSScriptRoot -Parent)
+. (Join-Path $PSScriptRoot "respaldo-comun.ps1")   # Get-ConexionPg
 
 $Repo = "coopetrol/estatutos"
 # $War: proxy de Tomcat que publica el entorno (vacío = no se publica en Tomcat).
@@ -195,7 +196,11 @@ if ($usaPostgres) {
     if ($pgDump) {
         New-Item -ItemType Directory -Force backups | Out-Null
         $respaldo = "backups\${Entorno}_${fecha}_antes_de_$ver.sql"
-        & $pgDump --clean --if-exists --dbname=$dbUrl -f $respaldo
+        # La contraseña va en PGPASSWORD: en la línea de comandos sería visible en la lista de procesos.
+        try { $conexion = Get-ConexionPg $dbUrl } catch { docker tag $Anterior $Imagen | Out-Null; Fallar $_.Exception.Message }
+        $env:PGPASSWORD = $conexion.Clave
+        try { & $pgDump --clean --if-exists "--dbname=$($conexion.Url)" -f $respaldo }
+        finally { Remove-Item Env:PGPASSWORD -ErrorAction SilentlyContinue }
         if ($LASTEXITCODE -ne 0) { docker tag $Anterior $Imagen | Out-Null; Fallar "pg_dump falló; no se despliega." }
         Info "Respaldo de la base: $respaldo"
     } else {

@@ -22,6 +22,8 @@ concurrency:
 permissions:
   contents: read
 
+# Las acciones se fijan por SHA (el tag de versión puede moverse); Dependabot propone las nuevas.
+
 jobs:
   pruebas:
     name: Pruebas
@@ -29,10 +31,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Configurar Python 3.12
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
           cache: pip
@@ -46,9 +48,7 @@ jobs:
 
       - name: Validar scripts de despliegue
         run: |
-          bash -n deploy/qa.sh
-          bash -n deploy/qa/estatutos-qa-deploy
-          bash -n deploy/qa/instalar-runner.sh
+          for f in deploy/qa.sh deploy/qa/*; do bash -n "$f"; done
           # Los .ps1 corren en Windows PowerShell 5.1, que sin BOM lee el UTF-8 como ANSI.
           for f in $(git ls-files 'deploy/*.ps1'); do
             if LC_ALL=C grep -q $'[\x80-\xff]' "$f" && [ "$(head -c3 "$f" | od -An -tx1 | tr -d ' \n')" != "efbbbf" ]; then
@@ -64,6 +64,9 @@ jobs:
             }
             exit $malos'
 
+      - name: Probar hooks de los runners y cifrado de respaldos
+        run: pwsh -NoProfile -File tests/probar-despliegue.ps1
+
       - name: Ejecutar pruebas
         run: python -m pytest -q tests
 
@@ -75,7 +78,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -112,14 +115,17 @@ jobs:
       cancel-in-progress: false
     timeout-minutes: 30
     steps:
+      # TRANSITORIO: el checkout y el segundo argumento solo los necesita el script de despliegue
+      # anterior; el nuevo (deploy/qa/configurar-runner.sh) trae el commit de GitHub y los ignora.
       - name: Checkout del commit validado
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           clean: true
 
-      # Respalda la base, construye la imagen X.Y.Z-dev.<commit>, reemplaza el contenedor y,
-      # si no responde, vuelve sola a la versión anterior.
+      # El script (de root, fuera del alcance del runner) trae el commit de GitHub, comprueba que
+      # pertenece a develop, respalda la base, construye la imagen X.Y.Z-dev.<commit>, reemplaza
+      # el contenedor y, si no responde, vuelve sola a la versión anterior.
       - name: Desplegar
         run: sudo -n /usr/local/sbin/estatutos-qa-deploy "$GITHUB_SHA" "$GITHUB_WORKSPACE"
 
@@ -148,8 +154,10 @@ jobs:
         run: |
           if (-not $env:APP_DIR) { Write-Host "::error::Defina la variable del repositorio PROD_APP_DIR."; exit 1 }
           Set-Location $env:APP_DIR
-          git fetch --tags origin
+          git fetch --tags origin +refs/heads/main:refs/remotes/origin/main
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          git merge-base --is-ancestor $env:GITHUB_SHA origin/main
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::El commit $env:GITHUB_SHA no pertenece a main en GitHub."; exit 1 }
           git checkout -q --detach $env:GITHUB_SHA
           if ($LASTEXITCODE -ne 0) { exit 1 }
           powershell -NoProfile -ExecutionPolicy Bypass -File deploy\actualizar.ps1 -Version $env:GITHUB_SHA -NoInteractivo
@@ -176,7 +184,7 @@ jobs:
       contents: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 

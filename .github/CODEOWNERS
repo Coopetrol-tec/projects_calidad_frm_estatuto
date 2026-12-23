@@ -1,0 +1,8 @@
+# Cambios en CI/CD, despliegue, contenedores y dependencias: requieren la revisión del
+# administrador del repositorio (el ruleset de develop exige la aprobación del code owner).
+/.github/            @Coopetrol-tec
+/deploy/             @Coopetrol-tec
+/Dockerfile*         @Coopetrol-tec
+/docker-compose*     @Coopetrol-tec
+/requirements*.txt   @Coopetrol-tec
+/serve.py            @Coopetrol-tec
