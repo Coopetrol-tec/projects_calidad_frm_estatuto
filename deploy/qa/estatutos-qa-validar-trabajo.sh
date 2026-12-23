@@ -7,7 +7,7 @@
 # ejemplo, un PR que modifique el workflow para usar este runner) se rechaza sin ejecutarse.
 #
 # Se instala como root en /usr/local/sbin (deploy/qa/configurar-runner.sh), fuera de la
-# carpeta del runner, para que el runner no pueda modificarlo.
+# carpeta del runner, para que el runner no pueda modificarlo. El runner exige la extensión .sh.
 set -u
 
 REPO="Coopetrol-tec/projects_calidad_frm_estatuto"

@@ -22,7 +22,8 @@ RUNNER_DIR="/opt/actions-runner-estatutos"
 RUNNER_DIR_ANTERIOR="/home/pqrs/actions-runner-estatutos"
 APP_DIR="/home/pqrs/estatutos-qa"
 DEPLOY="/usr/local/sbin/estatutos-qa-deploy"
-HOOK="/usr/local/sbin/estatutos-qa-validar-trabajo"
+# El runner solo ejecuta hooks terminados en .sh, .ps1 o .js.
+HOOK="/usr/local/sbin/estatutos-qa-validar-trabajo.sh"
 SUDOERS="/etc/sudoers.d/estatutos-qa"
 ORIGEN="$(cd "$(dirname "$0")" && pwd)"
 
@@ -38,7 +39,7 @@ detener_servicio() {  # $1 = carpeta del runner
 # 1. Comprobaciones previas: no se cambia nada si alguna falla.
 [[ "$(id -u)" == "0" ]] || fallar "Ejecútelo con sudo: sudo bash deploy/qa/configurar-runner.sh"
 [[ "$ORIGEN" == "$APP_DIR/deploy/qa" ]] || fallar "Ejecútelo desde el clon $APP_DIR."
-for f in estatutos-qa-deploy estatutos-qa-validar-trabajo; do
+for f in estatutos-qa-deploy estatutos-qa-validar-trabajo.sh; do
     [[ -f "$ORIGEN/$f" ]] || fallar "Falta $ORIGEN/$f (actualice el clon)."
     bash -n "$ORIGEN/$f" || fallar "$f tiene errores de sintaxis."
 done
@@ -81,7 +82,8 @@ chmod 750 "$RUNNER_DIR"
 # 4. Script de despliegue y hook: de root y fuera de la carpeta del runner.
 info "Instalando $DEPLOY y $HOOK"
 install -o root -g root -m 0755 "$ORIGEN/estatutos-qa-deploy" "$DEPLOY"
-install -o root -g root -m 0755 "$ORIGEN/estatutos-qa-validar-trabajo" "$HOOK"
+install -o root -g root -m 0755 "$ORIGEN/estatutos-qa-validar-trabajo.sh" "$HOOK"
+rm -f /usr/local/sbin/estatutos-qa-validar-trabajo   # nombre anterior, sin extensión
 
 envf="$RUNNER_DIR/.env"
 touch "$envf"

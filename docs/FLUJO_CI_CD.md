@@ -181,10 +181,10 @@ El runner queda en `/opt/actions-runner-estatutos` y corre con el usuario de sis
 puede ejecutar con privilegios es `/usr/local/sbin/estatutos-qa-deploy` (copia de root), que recibe
 solo el SHA, trae ese commit **desde GitHub** (nunca de la carpeta del runner), comprueba que
 pertenece a `develop` y despliega con `deploy/qa.sh`. El hook es
-`/usr/local/sbin/estatutos-qa-validar-trabajo`.
+`/usr/local/sbin/estatutos-qa-validar-trabajo.sh` (el runner solo acepta hooks `.sh`, `.ps1` o `.js`).
 
 Si el runner ya estaba instalado (versión anterior: en `~/actions-runner-estatutos` con el usuario
-`pqrs`), o si cambian `deploy/qa/estatutos-qa-deploy` o `deploy/qa/estatutos-qa-validar-trabajo`,
+`pqrs`), o si cambian `deploy/qa/estatutos-qa-deploy` o `deploy/qa/estatutos-qa-validar-trabajo.sh`,
 ejecute con el clon actualizado y sin un despliegue en curso:
 
 ```bash

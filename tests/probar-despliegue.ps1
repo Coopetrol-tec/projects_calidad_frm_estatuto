@@ -22,7 +22,7 @@ function Hook([string]$Tipo, [hashtable]$Vars) {
         if ($Tipo -eq "prod") {
             $salida = & $motor -NoProfile -Command ". '$deploy/validar-trabajo-produccion.ps1'" 2>&1
         } else {
-            $salida = & bash -e "$deploy/qa/estatutos-qa-validar-trabajo" 2>&1
+            $salida = & bash -e "$deploy/qa/estatutos-qa-validar-trabajo.sh" 2>&1
         }
         Write-Host "      $salida"
         $LASTEXITCODE
@@ -54,6 +54,12 @@ foreach ($caso in @(
     }
     Ok ((Hook $caso.Tipo @{}) -eq 1) "hook $($caso.Tipo): rechaza sin variables"
 }
+
+# El runner solo ejecuta hooks terminados en .sh, .ps1 o .js (si no, falla el job sin ejecutarlo).
+$qa = Select-String -Path "$deploy/qa/configurar-runner.sh" -Pattern '^HOOK="([^"]+)"' | Select-Object -First 1
+Ok ($qa -and $qa.Matches[0].Groups[1].Value -match '\.sh$') "hook qa: se instala con extensión .sh"
+$prod = Select-String -Path "$deploy/configurar-runner-produccion.ps1" -Pattern 'Join-Path \$HookDir "([^"]+)"' | Select-Object -First 1
+Ok ($prod -and $prod.Matches[0].Groups[1].Value -match '\.ps1$') "hook prod: se instala con extensión .ps1"
 
 # --- Cifrado de respaldos --------------------------------------------------------------
 . (Join-Path $deploy "respaldo-comun.ps1")
