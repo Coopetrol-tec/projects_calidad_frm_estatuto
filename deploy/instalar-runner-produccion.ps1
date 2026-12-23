@@ -41,12 +41,12 @@ try { Invoke-WebRequest -UseBasicParsing -TimeoutSec 15 https://api.github.com |
 catch { Fallar "El servidor no alcanza https://api.github.com: el runner necesita salida HTTPS hacia GitHub." }
 if (-not (Funciona { docker info })) { Fallar "Docker no responde." }
 if (-not (Funciona { git -C $AppDir fetch --dry-run origin })) {
-    Fallar "git fetch falla en $AppDir: el despliegue automático lo necesita (revise la deploy key)."
+    Fallar "git fetch falla en ${AppDir}: el despliegue automático lo necesita (revise la deploy key)."
 }
 $previo = $ErrorActionPreference; $ErrorActionPreference = "Continue"
 $cambios = git -C $AppDir status --porcelain --untracked-files=no 2>$null
 $ErrorActionPreference = $previo
-if ($cambios) { Fallar "Hay cambios locales sin commit en $AppDir: el despliegue automático no podría cambiar de versión." }
+if ($cambios) { Fallar "Hay cambios locales sin commit en ${AppDir}: el despliegue automático no podría cambiar de versión." }
 
 $segura = Read-Host "Contraseña de $Cuenta (para el servicio del runner)" -AsSecureString
 $clave = [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($segura))
