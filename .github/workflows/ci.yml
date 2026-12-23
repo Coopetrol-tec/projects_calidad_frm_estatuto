@@ -115,19 +115,12 @@ jobs:
       cancel-in-progress: false
     timeout-minutes: 30
     steps:
-      # TRANSITORIO: el checkout y el segundo argumento solo los necesita el script de despliegue
-      # anterior; el nuevo (deploy/qa/configurar-runner.sh) trae el commit de GitHub y los ignora.
-      - name: Checkout del commit validado
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          clean: true
-
-      # El script (de root, fuera del alcance del runner) trae el commit de GitHub, comprueba que
-      # pertenece a develop, respalda la base, construye la imagen X.Y.Z-dev.<commit>, reemplaza
-      # el contenedor y, si no responde, vuelve sola a la versión anterior.
+      # Sin checkout: el runner no toca el código. El script (de root, fuera del alcance del
+      # runner, que corre sin sudo ni Docker) trae el commit de GitHub, comprueba que pertenece a
+      # develop, respalda la base, construye la imagen X.Y.Z-dev.<commit>, reemplaza el
+      # contenedor y, si no responde, vuelve sola a la versión anterior.
       - name: Desplegar
-        run: sudo -n /usr/local/sbin/estatutos-qa-deploy "$GITHUB_SHA" "$GITHUB_WORKSPACE"
+        run: sudo -n /usr/local/sbin/estatutos-qa-deploy "$GITHUB_SHA"
 
   desplegar-produccion:
     name: Desplegar en producción

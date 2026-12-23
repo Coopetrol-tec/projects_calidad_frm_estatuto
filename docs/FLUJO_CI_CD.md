@@ -69,8 +69,8 @@ cuenta `Coopetrol-tec` en `https://github.com/Coopetrol-tec/projects_calidad_frm
 **Estado (2026-12-23):** configuración completa. Runners `estatutos-qa` y `estatutos-prod`
 instalados y `CICD_QA_ACTIVO` / `CICD_PRODUCCION_ACTIVO` en `true`: QA se despliega en cada push a
 `develop` y producción al fusionar en `main`, tras la aprobación de `Coopetrol-tec`.
-Versión 1.3.1: falta ejecutar en los servidores `deploy/qa/configurar-runner.sh` (QA),
-`deploy\configurar-runner-produccion.ps1` y `deploy\programar-respaldo.ps1` (producción).
+Versión 1.3.1: runner de QA aislado (`configurar-runner.sh` ejecutado). Falta en producción
+`deploy\configurar-runner-produccion.ps1` y `deploy\programar-respaldo.ps1`.
 
 ## 1. Opciones generales — *Settings → General*
 
