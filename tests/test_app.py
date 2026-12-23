@@ -67,6 +67,17 @@ def proponer(c, item, tipo="Modificación"):
     return r.get_json()["proposal_id"]
 
 
+CAMPOS_REFERENCIA = ("capitulo", "articulo", "paragrafo", "numeral", "literal")
+
+
+def no_bloqueados(app):
+    with app.app.app_context():
+        return [
+            i for i in app.load_structure()["items"]
+            if not app.find_blocking_restriction(*(i.get(k) or "" for k in CAMPOS_REFERENCIA))
+        ]
+
+
 def ultima_notificacion(db):
     return db.execute(
         "SELECT estado, intentos, proposal_ids, destino FROM notifications ORDER BY id DESC"
@@ -259,3 +270,26 @@ def test_instancia_de_empleados_dice_empleado(app, admin, monkeypatch):
     panel = admin.get("/admin/dashboard").get_data(as_text=True)
     assert "Base de empleados" in panel and 'data-personas="empleados"' in panel
     assert "Base de asociados" not in panel
+
+# --- Validación de la referencia seleccionada ----------------------------------
+
+def test_acepta_la_referencia_mas_larga_del_estatuto(app, base):
+    # El título del Capítulo VIII mide 69 caracteres; con el límite anterior (60) ninguno de sus
+    # apartados se podía proponer ("La referencia seleccionada no es válida").
+    item = max(no_bloqueados(app), key=lambda i: max(len(i.get(k) or "") for k in CAMPOS_REFERENCIA))
+    c = nuevo_cliente(app)
+    ingresar(c, "111", "2015-06-15")
+    proponer(c, item)
+
+
+def test_rechaza_referencia_manipulada(app, base, referencia):
+    c = nuevo_cliente(app)
+    ingresar(c, "111", "2015-06-15")
+    r = c.post("/propuesta", data={
+        "_csrf_token": CSRF, "capitulo": "x" * (app.MAX_CAMPO_REFERENCIA + 1),
+        "articulo": referencia.get("articulo") or "", "pagina": "1", "referencia_texto": "texto",
+        "tipo_cambio": "Modificación", "propuesta": "Propuesta de prueba",
+        "justificacion": "Justificación", "modalidad_propuesta": "Propuesta individual",
+    }, headers={"X-Requested-With": "XMLHttpRequest"})
+    assert r.status_code == 422
+    assert any("La referencia seleccionada no es válida" in e for e in r.get_json()["errors"])

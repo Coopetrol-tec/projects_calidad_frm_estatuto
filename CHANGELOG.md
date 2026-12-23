@@ -6,8 +6,9 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 
 ## 1.2.2 — 2026-12-23
 
-- La aplicación no cambia respecto a la 1.2.1: esta versión solo toca el CI y la configuración
-  del repositorio.
+- Corrección: ningún apartado del Capítulo VIII se podía proponer ("La referencia seleccionada no
+  es válida"). El título del capítulo mide 69 caracteres y la validación admitía 60 por campo;
+  ahora admite 200 (`MAX_CAMPO_REFERENCIA`). Afecta a las instancias de asociados y de empleados.
 - CI: `actions/checkout` y `actions/setup-python` actualizadas a v7 (Node.js 24); las versiones
   anteriores usaban Node.js 20, deprecado en GitHub Actions.
 - Repositorio en GitHub: `main` solo recibe cambios por PR desde `develop`, fusionados por
