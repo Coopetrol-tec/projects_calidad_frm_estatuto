@@ -150,6 +150,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # En algunos runners el servicio de Docker no está en marcha al empezar el job.
+      - name: Iniciar Docker
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Continue"
+          if ((Get-Service docker).Status -ne "Running") { Start-Service docker }
+          for ($i = 0; $i -lt 60; $i++) {
+            docker version --format "Docker {{.Server.Version}} ({{.Server.Os}})" 2>$null
+            if ($LASTEXITCODE -eq 0) { exit 0 }
+            Start-Sleep -Seconds 2
+          }
+          Write-Host "::error::Docker no respondió."; exit 1
+
       - name: Construir la imagen
         run: docker build -f Dockerfile.windows -t estatutos:prueba .
 
