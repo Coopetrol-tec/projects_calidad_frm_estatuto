@@ -3,6 +3,7 @@ import time
 
 import pytest
 
+from configuracion.entorno import TEXTOS_AUDIENCIA
 from conftest import CSRF, nuevo_cliente
 from propuestas import servicio as servicio_propuestas
 from propuestas.referencias import CAMPOS_REFERENCIA, regla_que_bloquea
@@ -260,7 +261,7 @@ def test_textos_por_defecto_dicen_asociado(app):
 
 
 def test_instancia_de_empleados_dice_empleado(app, admin, monkeypatch):
-    monkeypatch.setattr(app, "TEXTOS", app.TEXTOS_AUDIENCIA["empleados"])
+    monkeypatch.setattr(app, "TEXTOS", TEXTOS_AUDIENCIA["empleados"])
     html = app.app.test_client().get("/").get_data(as_text=True)
     assert "Valide su condición de empleado" in html and "presentadas por los empleados" in html
     assert "asociado" not in html.lower()

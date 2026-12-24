@@ -26,6 +26,13 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
   iniciales y la verificación del ingreso (`usuarios.py`) y sus consultas (`repositorio.py`). El
   ingreso, la recuperación, la administración de usuarios y el comando `restablecer-admin`
   funcionan igual. Pruebas propias en `tests/test_acceso.py`.
+- La configuración también sale de `app.py`, a `configuracion/`: la lectura y validación de las
+  variables del entorno al arrancar (`entorno.py`) y los ajustes del panel (`ajustes.py` y
+  `repositorio.py`). Cambios menores:
+  - los ajustes del panel se guardan en una sola transacción (antes, uno por uno);
+  - un valor no numérico en `HSTS_MAX_AGE` o `NOTIFICACIONES_REINTENTO_MIN` detiene el arranque con un
+    mensaje que nombra la variable (antes, un error de Python sin ese dato);
+  - `SQLITE_PATH` también se puede definir en `.env` (antes solo como variable del sistema).
 - El CI rechaza funciones con complejidad ciclomática mayor a 15 (`ruff`, regla C901) y exige tipos
   en las firmas de los módulos nuevos (`mypy`).
 

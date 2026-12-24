@@ -1,5 +1,5 @@
-"""Acceso al panel (acceso/): contraseñas, ingreso, enlaces de un solo uso y usuarios iniciales.
-Los flujos completos se prueban por sus rutas en test_panel.py."""
+"""Acceso al panel (acceso/): contraseñas, ingreso y enlaces de un solo uso. Los flujos completos
+se prueban por sus rutas en test_panel.py; PUBLIC_URL, en test_configuracion.py."""
 from werkzeug.security import generate_password_hash
 
 import notificaciones
@@ -11,7 +11,6 @@ from acceso.enlaces import (
     enviar_enlace_clave,
     token_vigente,
     token_vigente_por_id,
-    url_publica_valida,
 )
 from acceso.usuarios import usuario_que_ingresa
 from conftest import CLAVE_PRUEBAS, usuario_panel
@@ -39,14 +38,6 @@ def test_mensajes_de_la_clave():
     assert "no puede ser su correo" in falta("juan.perez@pruebas.coop")
     assert "no coinciden" in falta(CLAVE_PRUEBAS, CLAVE_PRUEBAS + "x")
     assert falta(CLAVE_PRUEBAS) == ""
-
-
-def test_url_publica():
-    assert url_publica_valida("https://ejemplo.coop/estatutos")
-    assert url_publica_valida("http://127.0.0.1:8546")
-    for mala in ("", "ejemplo.coop", "ftp://ejemplo.coop", "https://", "https://e.coop/?a=1", "https://e.coop/#x",
-                 "http://[::1"):
-        assert not url_publica_valida(mala), mala
 
 
 def test_solo_ingresa_un_usuario_activo_con_su_clave(app):

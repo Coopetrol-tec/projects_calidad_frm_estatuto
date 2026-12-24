@@ -11,13 +11,13 @@ import secrets
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
-from urllib.parse import urlparse
 
 from flask import current_app, request, url_for
 
 import fechas
 import notificaciones
 from acceso import repositorio
+from configuracion.entorno import url_publica_valida
 from sesiones.tokens import hash_token
 
 TOKEN_VIGENCIA = timedelta(hours=1)
@@ -28,15 +28,6 @@ MENSAJE_RECUPERACION = (
 )
 
 audit_log = logging.getLogger("estatutos.auditoria")
-
-
-def url_publica_valida(valor: str) -> bool:
-    """PUBLIC_URL absoluta (https:// o http://), sin parámetros ni fragmento."""
-    try:
-        partes = urlparse(valor)
-    except ValueError:
-        return False
-    return partes.scheme in {"https", "http"} and bool(partes.netloc) and not partes.query and not partes.fragment
 
 
 def emitir_token_clave(user_id: int, motivo: str) -> str:

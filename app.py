@@ -13,7 +13,6 @@ import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 import click
 from dotenv import load_dotenv
@@ -40,16 +39,13 @@ import migraciones
 import notificaciones
 from acceso import repositorio as repositorio_acceso
 from acceso.claves import CLAVE_MIN, validar_clave
-from acceso.enlaces import (
-    MENSAJE_RECUPERACION,
-    enviar_enlace_clave,
-    token_vigente,
-    token_vigente_por_id,
-    url_publica_valida,
-)
+from acceso.enlaces import MENSAJE_RECUPERACION, enviar_enlace_clave, token_vigente, token_vigente_por_id
 from acceso.usuarios import parse_admin_iniciales, seed_admin_users, usuario_que_ingresa
 from auditoria import audit_log, client_ip, registrar_accion
 from bd import execute, fetchall, fetchone
+from configuracion import ajustes
+from configuracion import repositorio as repositorio_configuracion
+from configuracion.entorno import leer_entorno, version_desplegada
 from fechas import fecha_legible
 from propuestas import exportacion as exportacion_propuestas
 from propuestas import panel as panel_propuestas
@@ -96,119 +92,37 @@ STATUTE_PDF = DATA_DIR / "estatuto.pdf"
 STATUTE_STRUCTURE = DATA_DIR / "estatuto_structure.json"
 # Copia de cada versión cargada del Estatuto (nombre = SHA-256 del PDF), para la trazabilidad.
 STATUTE_VERSIONS_DIR = DATA_DIR / "versiones"
-SQLITE_PATH = Path(os.getenv("SQLITE_PATH") or INSTANCE_DIR / "app.db")  # configurable para pruebas
 
 for directory in (DATA_DIR, INSTANCE_DIR, PAGE_IMAGES_DIR):
     directory.mkdir(parents=True, exist_ok=True)
 
 load_dotenv(BASE_DIR / ".env")
 
-DATABASE_URL = (os.getenv("DATABASE_URL") or "").strip()
-DB_ENGINE = (os.getenv("DB_ENGINE") or "sqlite").strip().lower()
-USE_POSTGRES = DB_ENGINE in {"postgres", "postgresql"}
-
-
-def _env_flag(name: str, default: bool = False) -> bool:
-    value = os.getenv(name)
-    if value is None:
-        return default
-    return value.strip().lower() in {"1", "true", "yes", "si", "sí", "on"}
-
-
-def _env_secret(name: str) -> str:
-    """Lee un secreto quitando comillas envolventes (docker run --env-file las deja literales)."""
-    value = (os.getenv(name) or "").strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
-        value = value[1:-1]
-    return value
-
-
-# En producción (contenedores Docker) la configuración insegura impide arrancar.
-IS_PRODUCTION = (os.getenv("APP_ENV") or "development").strip().lower() == "production"
-_PLACEHOLDER_SECRETS = {
-    "", "x", "coopetrol-local-dev-key", "cambie-esta-clave", "cambie-esta-clave-para-produccion",
-}
-
-
-def _load_secret_key() -> str:
-    key = _env_secret("SECRET_KEY")
-    if key in _PLACEHOLDER_SECRETS or len(key) < 32:
-        if IS_PRODUCTION:
-            raise RuntimeError(
-                "SECRET_KEY no está definida o es insegura (mínimo 32 caracteres aleatorios)."
-            )
-        # Desarrollo local: clave aleatoria por ejecución, nunca una clave fija conocida.
-        logging.getLogger("estatutos").warning(
-            "SECRET_KEY insegura; se usa una clave temporal (las sesiones se pierden al reiniciar)."
-        )
-        return secrets.token_hex(32)
-    return key
-
+# Configuración del entorno (configuracion/entorno.py). En producción (contenedores Docker), una
+# configuración insegura impide arrancar.
+ENTORNO = leer_entorno(os.environ, INSTANCE_DIR)
+SQLITE_PATH = ENTORNO.sqlite_path
+USE_POSTGRES = ENTORNO.usa_postgres
+TEXTOS = ENTORNO.textos
 
 app = Flask(__name__)
-app.config.update(
-    SECRET_KEY=_load_secret_key(),
-    APP_NAME=os.getenv("APP_NAME") or "Propuestas de ajuste al Estatuto",
-    # Dirección pública de la instancia (p. ej. https://sistemas.coopetrol.coop:8546/estatutos).
-    # Los enlaces de los correos se arman SOLO con ella, nunca con el Host de la petición:
-    # así nadie puede hacer que el enlace de recuperación apunte a otro sitio.
-    PUBLIC_URL=_env_secret("PUBLIC_URL").rstrip("/"),
-    MAX_CONTENT_LENGTH=30 * 1024 * 1024,
-    # Ruta base de publicación (p. ej. /estatutos detrás del proxy). También fija
-    # la ruta de la cookie de sesión para no mezclarla con otras aplicaciones.
-    APPLICATION_ROOT=os.getenv("APPLICATION_ROOT") or "/",
-    SESSION_COOKIE_NAME=os.getenv("SESSION_COOKIE_NAME") or "session",
-    SESSION_COOKIE_HTTPONLY=True,
-    SESSION_COOKIE_SAMESITE="Lax",
-    SESSION_COOKIE_SECURE=_env_flag("SESSION_COOKIE_SECURE", IS_PRODUCTION),
-)
-
-if IS_PRODUCTION and not url_publica_valida(app.config["PUBLIC_URL"]):
-    raise RuntimeError(
-        "PUBLIC_URL no está definida o no es válida (p. ej. https://sistemas.coopetrol.coop:8546/estatutos): "
-        "sin ella no se pueden enviar los enlaces de acceso al panel."
-    )
-
-# Público de la instancia: la misma aplicación se publica para asociados (por defecto) y para
-# empleados (AUDIENCIA=empleados en .env.empleados). Solo cambia cómo se nombra a quien participa.
-TEXTOS_AUDIENCIA = {
-    "asociados": {"persona": "asociado", "Persona": "Asociado", "PERSONA": "ASOCIADO",
-                  "personas": "asociados", "Personas": "Asociados"},
-    "empleados": {"persona": "empleado", "Persona": "Empleado", "PERSONA": "EMPLEADO",
-                  "personas": "empleados", "Personas": "Empleados"},
-}
-AUDIENCIA = (os.getenv("AUDIENCIA") or "asociados").strip().lower()
-if AUDIENCIA not in TEXTOS_AUDIENCIA:
-    raise RuntimeError(f"AUDIENCIA debe ser 'asociados' o 'empleados' (valor recibido: {AUDIENCIA!r}).")
-TEXTOS = TEXTOS_AUDIENCIA[AUDIENCIA]
+app.config.update(ENTORNO.para_flask())
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
-# Versión desplegada: permite saber qué está corriendo y a cuál volver si algo falla.
-try:
-    APP_VERSION = (BASE_DIR / "VERSION").read_text(encoding="utf-8").strip() or "desconocida"
-except OSError:
-    APP_VERSION = "desconocida"
+APP_VERSION = version_desplegada(BASE_DIR / "VERSION")
 audit_log.info("Iniciando aplicación versión=%s", APP_VERSION)
 
 # Detrás de un proxy inverso (Tomcat en producción) se respetan X-Forwarded-For/Proto/Host/Port.
-if _env_flag("BEHIND_PROXY", False):
+if ENTORNO.detras_de_proxy:
     app.wsgi_app = ProxyFix(app.wsgi_app,  # type: ignore[method-assign]
                             x_for=1, x_proto=1, x_host=1, x_port=1)
-
-
-app.permanent_session_lifetime = timedelta(minutes=30)
-DEFAULT_SETTINGS = {
-    "admission_url": "https://www.coopetrol.coop/admision-virtual/",
-    "privacy_url": "https://www.coopetrol.coop/wp-content/uploads/2024/09/Manual_de_Politicas_y_Procedimientos_para_el_Tratamiento_de_Datos_Personales_WEB.pdf",
-    "statute_title": "Estatuto Coopetrol",
-}
 
 
 # -----------------------------------------------------------------------------
 # Base de datos (bd.py): SQLite por defecto; PostgreSQL con DB_ENGINE=postgres y DATABASE_URL.
 # -----------------------------------------------------------------------------
-bd.configurar(usa_postgres=USE_POSTGRES, database_url=DATABASE_URL, sqlite_path=SQLITE_PATH)
+bd.configurar(usa_postgres=USE_POSTGRES, database_url=ENTORNO.database_url, sqlite_path=SQLITE_PATH)
 app.teardown_appcontext(bd.cerrar_conexion)
 
 
@@ -218,17 +132,7 @@ def init_db():
     aplicadas = migraciones.aplicar(bd.conectar, USE_POSTGRES)
     if aplicadas:
         audit_log.info("Esquema de la base actualizado: migraciones %s", aplicadas)
-    conn = bd.conectar()
-    try:
-        for key, value in DEFAULT_SETTINGS.items():
-            bd.ejecutar_en(
-                conn,
-                "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING",
-                (key, value),
-            )
-        conn.commit()
-    finally:
-        conn.close()
+    repositorio_configuracion.sembrar_ajustes_iniciales()
 
 
 init_db()
@@ -276,11 +180,6 @@ def csp_nonce():
     return g.csp_nonce
 
 
-# HSTS aplica a todo el host (todos los puertos): solo se activa si HSTS_MAX_AGE > 0
-# y ningún otro servicio de sistemas.coopetrol.coop se publica por http://.
-HSTS_MAX_AGE = int(os.getenv("HSTS_MAX_AGE") or 0)
-
-
 @app.after_request
 def security_headers(response):
     headers = response.headers
@@ -296,8 +195,10 @@ def security_headers(response):
         "style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; "
         "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'",
     )
-    if HSTS_MAX_AGE > 0:
-        headers.setdefault("Strict-Transport-Security", f"max-age={HSTS_MAX_AGE}")
+    # HSTS aplica a todo el host (todos los puertos): solo si ningún otro servicio del mismo
+    # host se publica por http:// (ver DESPLIEGUE_DOCKER.md).
+    if ENTORNO.hsts_max_age > 0:
+        headers.setdefault("Strict-Transport-Security", f"max-age={ENTORNO.hsts_max_age}")
     if request.endpoint in ("admin_set_password", "admin_set_password_anterior"):
         # Páginas del enlace de acceso: nunca se envían como Referer a ningún sitio.
         headers["Referrer-Policy"] = "no-referrer"
@@ -314,7 +215,7 @@ def inject_globals():
     return {
         "csrf_token": csrf_token,
         "csp_nonce": csp_nonce,
-        "settings": get_settings(),
+        "settings": repositorio_configuracion.get_settings(),
         "app_name": app.config["APP_NAME"],
         "app_version": APP_VERSION,
         "t": TEXTOS,
@@ -367,24 +268,6 @@ def normalize_fecha_expedicion(value) -> str:
         except ValueError:
             pass
     return ""
-
-
-def get_settings():
-    rows = fetchall("SELECT key, value FROM settings")
-    values = {row["key"]: row["value"] for row in rows}
-    for key, value in DEFAULT_SETTINGS.items():
-        values.setdefault(key, value)
-    return values
-
-
-def save_setting(key: str, value: str):
-    execute(
-        """
-        INSERT INTO settings(key, value) VALUES (?, ?)
-        ON CONFLICT(key) DO UPDATE SET value = excluded.value
-        """,
-        (key, value),
-    )
 
 
 # La estructura (cientos de KB) se lee una vez por cambio del archivo, no en cada petición.
@@ -593,15 +476,6 @@ def member_guard():
     return exigir_miembro(TEXTOS["persona"])
 
 
-def safe_external_url(value: str) -> bool:
-    """Solo enlaces https:// (o http://) absolutos; evita javascript:, data:, etc."""
-    try:
-        parsed = urlparse(value)
-    except ValueError:
-        return False
-    return parsed.scheme in {"https", "http"} and bool(parsed.netloc) and len(value) <= 500
-
-
 def _associate_header_indexes(header):
     normalized = [str(v).strip().lower() if v is not None else "" for v in header]
     aliases = {
@@ -680,7 +554,7 @@ def get_statute_restrictions():
     return [dict(row) for row in rows]
 
 
-seed_admin_users(parse_admin_iniciales(os.getenv("ADMIN_INICIALES")))
+seed_admin_users(parse_admin_iniciales(ENTORNO.admin_iniciales))
 
 try:
     ensure_statute_processed()
@@ -1029,14 +903,13 @@ def reintentar_notificaciones() -> dict:
 
 # El reintento corre en un hilo de cada proceso, que arranca con la primera petición (no al
 # importar: gunicorn --preload crea los procesos con fork después de importar).
-NOTIFICACIONES_REINTENTO_MIN = int(os.getenv("NOTIFICACIONES_REINTENTO_MIN") or 10)
 _hilo_reintentos = {"iniciado": False}
 _hilo_reintentos_lock = threading.Lock()
 
 
 def _ciclo_reintentos():
     while True:
-        time.sleep(NOTIFICACIONES_REINTENTO_MIN * 60)
+        time.sleep(ENTORNO.notificaciones_reintento_min * 60)
         try:
             resumen = reintentar_notificaciones()
             if resumen["enviadas"] or resumen["fallidas"]:
@@ -1049,7 +922,7 @@ def _ciclo_reintentos():
 
 @app.before_request
 def iniciar_reintentos():
-    if NOTIFICACIONES_REINTENTO_MIN <= 0 or _hilo_reintentos["iniciado"]:
+    if ENTORNO.notificaciones_reintento_min <= 0 or _hilo_reintentos["iniciado"]:
         return
     with _hilo_reintentos_lock:
         if not _hilo_reintentos["iniciado"]:
@@ -1742,21 +1615,12 @@ def admin_settings():
     if guard:
         return guard
 
-    values = {key: (request.form.get(key) or "").strip() for key in ("admission_url", "privacy_url", "statute_title")}
-    for key in ("admission_url", "privacy_url"):
-        if values[key] and not safe_external_url(values[key]):
-            flash("Los enlaces deben ser direcciones web completas que empiecen por https://.", "error")
-            return redirect(url_for("admin_dashboard", section="configuracion"))
-    if len(values["statute_title"]) > 200:
-        flash("El título del Estatuto admite máximo 200 caracteres.", "error")
+    valores, error = ajustes.validar_ajustes(request.form)
+    if error:
+        flash(error, "error")
         return redirect(url_for("admin_dashboard", section="configuracion"))
-    anteriores = get_settings()
-    cambiados = []
-    for key, value in values.items():
-        if value:
-            save_setting(key, value)
-            if anteriores.get(key) != value:
-                cambiados.append(key)
+    cambiados = ajustes.campos_cambiados(valores, repositorio_configuracion.get_settings())
+    repositorio_configuracion.guardar_ajustes(valores)
     audit_log.info("Configuración modificada ip=%s", client_ip())
     registrar_accion("configuracion_modificada", "campos=" + (",".join(cambiados) or "ninguno"))
     flash("Configuración guardada.", "success")
@@ -1918,4 +1782,4 @@ def restablecer_admin(correo, nombre):
 
 if __name__ == "__main__":
     # El depurador de Werkzeug permite ejecutar código: solo con FLASK_DEBUG=true explícito.
-    app.run(host="127.0.0.1", port=5000, debug=_env_flag("FLASK_DEBUG", False))
+    app.run(host="127.0.0.1", port=5000, debug=ENTORNO.depuracion)

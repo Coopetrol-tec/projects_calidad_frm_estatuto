@@ -59,6 +59,7 @@ Dentro de cada contenedor:
 | Componente | Archivo | Responsabilidad |
 |---|---|---|
 | Aplicación web | `app.py` | Rutas del asociado y del panel, carga de la base y del Estatuto; arma los demás módulos al arrancar |
+| Configuración | `configuracion/` | `entorno.py` (variables del `.env` y del contenedor, validadas al arrancar: en producción una configuración insegura impide arrancar), `ajustes.py` (ajustes del panel y su validación) y `repositorio.py` (tabla `settings`). `entorno.py` y `ajustes.py` no usan Flask ni la base |
 | Acceso a datos | `bd.py` | Conexión a SQLite o PostgreSQL, consultas con `?` en ambos motores, `INSERT` que devuelve el id |
 | Acceso al panel | `acceso/` | `claves.py` (reglas de la contraseña y comparación con la guardada, sin Flask ni base), `enlaces.py` (enlaces de un solo uso para crear o restablecer la contraseña), `usuarios.py` (administradores iniciales e ingreso con correo y contraseña) y `repositorio.py` (consultas de usuarios y enlaces) |
 | Sesiones | `sesiones/` | `tokens.py` (token CSRF y huella de los tokens guardados), `asociado.py` (sesión del asociado en `member_sessions`), `panel.py` (perfiles, usuario del panel y control de acceso por perfil) y `limites.py` (intentos fallidos en `limites_intentos`) |
