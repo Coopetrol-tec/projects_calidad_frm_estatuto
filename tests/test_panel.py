@@ -213,6 +213,8 @@ def test_recuperar_envia_enlace_con_public_url_y_permite_crear_contraseña(app, 
     assert pagina.status_code == 200 and "Cree su contraseña" in pagina.get_data(as_text=True)
     r = guardar_clave(c, "corta1")
     assert r.status_code == 422 and "al menos 10 caracteres" in r.get_data(as_text=True)
+    r = guardar_clave(c, "Colombia2026!")
+    assert r.status_code == 422 and "muy común" in r.get_data(as_text=True)
     r = guardar_clave(c, "Nueva-clave-789")
     assert r.status_code == 302 and r.headers["Location"].endswith("/admin")
     # Un solo uso.
@@ -337,11 +339,11 @@ def test_reenviar_enlace(app, admin, buzon):
 def test_comando_de_emergencia_restablece_un_administrador(app, db):
     usuario_panel(app, "emergencia@pruebas.coop", rol="comision", activo=False)
     resultado = app.app.test_cli_runner().invoke(
-        args=["restablecer-admin", "Emergencia@Pruebas.coop"], input="Emergencia-123\nEmergencia-123\n",
+        args=["restablecer-admin", "Emergencia@Pruebas.coop"], input="Llave-de-acceso-7\nLlave-de-acceso-7\n",
     )
     assert resultado.exit_code == 0, resultado.output
     assert db.execute("SELECT rol, activo FROM admin_users WHERE correo = 'emergencia@pruebas.coop'").fetchone() == ("admin", 1)
-    _, r = ingresar_panel(app, "emergencia@pruebas.coop", "Emergencia-123")
+    _, r = ingresar_panel(app, "emergencia@pruebas.coop", "Llave-de-acceso-7")
     assert r.headers["Location"].endswith("/admin/dashboard")
 
     debil = app.app.test_cli_runner().invoke(args=["restablecer-admin", "x@pruebas.coop"], input="corta\ncorta\n")
@@ -476,3 +478,41 @@ def test_la_pista_de_auditoria_es_de_solo_insercion(app, admin, db):
     with pytest.raises(sqlite3.DatabaseError, match="solo inserción"):
         db.execute("DELETE FROM admin_audit")
     db.rollback()
+
+
+# --- Contraseñas comunes (lista local, sin servicios externos) -----------------
+
+@pytest.mark.parametrize("clave", [
+    "qwerty12345",      # de las más usadas
+    "1q2w3e4r5t",
+    "Colombia2026!",    # palabra común con números y símbolos al final
+    "2026valentina",    # nombre común con números al principio
+    "Contraseña2026",   # sin importar tildes ni mayúsculas
+    "Coopetrol2026",    # nombre de la entidad
+    "Estatutos-2026",
+    "aaaa1111aa",       # menos de 4 caracteres distintos
+    "Perez2026!!",      # parte del correo
+    "juanperez2026",
+])
+def test_rechaza_contraseñas_comunes(app, clave):
+    errores = app.validar_clave(clave, clave, "juan.perez@pruebas.coop")
+    assert any("muy común" in e for e in errores), errores
+
+
+@pytest.mark.parametrize("clave", [CLAVE_PRUEBAS, "MiPerroLuna2026", "tierra-cafe-loma-7", "Montaña#Verde92"])
+def test_admite_frases_y_combinaciones_poco_comunes(app, clave):
+    assert app.validar_clave(clave, clave, "juan.perez@pruebas.coop") == []
+
+
+def test_la_lista_de_contraseñas_comunes_se_genera_igual(app, tmp_path):
+    from utils import claves_comunes
+
+    origen = tmp_path / "fuente.txt"
+    origen.write_text("123456\nPassword123\n#comentario\n$hex[41]\nDragón1\nqwerty12345\nab12\n", encoding="utf-8")
+    destino = tmp_path / "lista.txt"
+    assert claves_comunes.generar(origen, destino) == 5
+    lineas = [x for x in destino.read_text(encoding="utf-8").splitlines() if not x.startswith("#")]
+    # Exactas de 10+ con letras y números, y la palabra central de 4+ letras, sin tildes.
+    assert lineas == ["dragon", "password", "password123", "qwerty", "qwerty12345"]
+    # La lista incluida en el repositorio está completa y se lee una sola vez.
+    assert len(claves_comunes._comunes()) > 30000

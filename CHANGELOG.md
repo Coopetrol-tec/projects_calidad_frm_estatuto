@@ -32,6 +32,10 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
     reinicio, las interrumpidas y las fallidas, hasta 8 intentos;
   - ninguna se envía dos veces, aunque haya varios procesos;
   - también se puede lanzar a mano con `python -m flask --app app reintentar-notificaciones`.
+- **Contraseñas comunes**: el panel rechaza las más usadas y las que son una palabra o nombre común,
+  el nombre de la entidad o parte del correo con números o símbolos al inicio o al final
+  («Colombia2026!»). La lista es local (`utils/claves_comunes.txt`): la contraseña no sale del
+  servidor. Las contraseñas actuales siguen sirviendo; la regla aplica al crear o cambiar una.
 - El listado de propuestas se pagina de 100 en 100, conservando la búsqueda y el filtro.
 - La estructura del Estatuto se lee una vez por cambio del archivo, no en cada petición.
 - El CI revisa el estilo y los errores frecuentes con `ruff` y los tipos con `mypy`

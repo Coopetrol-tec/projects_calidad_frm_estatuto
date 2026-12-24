@@ -41,6 +41,7 @@ from werkzeug.utils import secure_filename
 
 import migraciones
 import notificaciones
+from utils import claves_comunes
 from utils.statute_parser import PARSER_VERSION, process_statute_pdf
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -798,6 +799,11 @@ def validar_clave(clave: str, confirmacion: str, correo: str = "") -> list:
         errores.append("La contraseña debe combinar letras y números.")
     if correo and clave.strip().lower() in {correo.lower(), correo.split("@", 1)[0].lower()}:
         errores.append("La contraseña no puede ser su correo.")
+    elif claves_comunes.es_comun(clave, correo):
+        errores.append(
+            "La contraseña es muy común o es una palabra conocida, un nombre o parte de su correo con "
+            "números o símbolos al inicio o al final. Use una frase de varias palabras."
+        )
     if clave != confirmacion:
         errores.append("Las dos contraseñas no coinciden.")
     return errores
