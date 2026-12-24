@@ -16,10 +16,17 @@ OPCIONES_AXE = {
 
 
 def revisar_accesibilidad(page: Page, pantalla: str) -> None:
+    # Las animaciones (p. ej. la apertura de un modal) cambian la opacidad y, con ella, el contraste.
+    # (evaluate no está sujeto a la CSP de la página, que no admite evaluar texto como código).
+    page.evaluate(
+        "() => Promise.all(document.getAnimations()"
+        ".filter(a => a.effect && a.effect.getComputedTiming().iterations !== Infinity)"
+        ".map(a => a.finished.catch(() => null)))"
+    )
     violaciones = AXE.run(page, options=OPCIONES_AXE).response["violations"]
     detalle = [
         f"[{v['impact']}] {v['id']}: {v['help']} ({len(v['nodes'])}: "
-        + ", ".join(n["target"][0] if isinstance(n["target"][0], str) else str(n["target"][0]) for n in v["nodes"][:3])
+        + "; ".join(f"{n['target'][0]} -> {' '.join(n.get('failureSummary', '').split())}" for n in v["nodes"][:3])
         + ")"
         for v in violaciones
     ]
