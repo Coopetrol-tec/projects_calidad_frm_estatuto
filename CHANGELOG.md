@@ -4,7 +4,16 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 `coopetrol/estatutos:X.Y.Z`. Para volver a una versión anterior ver
 "Volver a una versión anterior" en `DESPLIEGUE_DOCKER.md`.
 
-## Sin publicar
+## 1.6.1 — 2026-12-24
+
+**Al desplegar:**
+- Sin cambios en la base de datos, en las variables del `.env` ni en los `.war` de Tomcat. Volver a
+  1.6.0 con `-Revertir` sigue funcionando.
+- Si el `.env` define `HSTS_MAX_AGE` o `NOTIFICACIONES_REINTENTO_MIN`, deben ser números enteros
+  (como antes; ahora el mensaje de error nombra la variable).
+
+`app.py` se divide en módulos por dominio (actividad 4.1 de la remediación, partes 1 a 5). Las
+pantallas, los mensajes y los datos guardados no cambian.
 
 - Las propuestas de los asociados salen de `app.py` a `propuestas/`: la validación del formulario
   queda en `servicio.py` (sin Flask ni base de datos, con pruebas propias en
