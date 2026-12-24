@@ -50,6 +50,10 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
   la aplicación 1 GB, 2 CPU y 256 procesos, y PostgreSQL 1 GB, 1 CPU y 200 procesos.
 - El CI construye y prueba la imagen de Windows en Windows Server 2025 (usuario, permisos de
   volúmenes anteriores, límites y healthcheck); el despliegue a producción espera esa prueba.
+- Documentación nueva en `docs/`: requisitos con criterios de aceptación y sus pruebas
+  (`REQUISITOS.md`), arquitectura con diagramas C4, modelo de datos, diccionario y decisiones
+  (`ARQUITECTURA.md`) y plan de recuperación con RTO/RPO, runbook y rotación de secretos
+  (`PLAN_RECUPERACION.md`).
 - Accesibilidad: el enlace a la política de datos se distingue sin depender del color, y suben de
   contraste el paso pendiente del asistente, los textos de las tarjetas del tablero y el botón
   «Aceptar» al finalizar el registro.

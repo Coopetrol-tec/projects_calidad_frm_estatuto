@@ -12,6 +12,9 @@ eliminación, y para que la Comisión las revise.
 
 Despliegue y operación: [DESPLIEGUE_DOCKER.md](DESPLIEGUE_DOCKER.md). Ramas y CI/CD:
 [docs/FLUJO_CI_CD.md](docs/FLUJO_CI_CD.md). Historial: [CHANGELOG.md](CHANGELOG.md).
+Requisitos y criterios de aceptación: [docs/REQUISITOS.md](docs/REQUISITOS.md). Arquitectura,
+modelo de datos y decisiones: [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md). Recuperación ante
+fallas e incidentes: [docs/PLAN_RECUPERACION.md](docs/PLAN_RECUPERACION.md).
 
 ## Funcionalidades
 

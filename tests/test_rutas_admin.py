@@ -228,6 +228,16 @@ def test_configuracion_invalida_se_rechaza(admin, db, campo, valor, error):
 
 # --- RF-03 y RF-09 ---------------------------------------------------------------
 
+def test_rf02_sin_autorizacion_de_datos_no_ingresa(app, base, db):
+    c = nuevo_cliente(app)
+    r = c.post("/validar", data={"_csrf_token": CSRF, "cedula": "111", "fecha_expedicion": "2015-06-15"},
+               follow_redirects=True)
+    assert "Debe autorizar el tratamiento de datos personales" in r.get_data(as_text=True)
+    with c.session_transaction() as s:
+        assert "member_sid" not in s
+    assert c.get("/propuesta").status_code == 302
+
+
 def test_rf03_documento_inexistente_y_fecha_errada_responden_igual(app, base):
     inexistente = ingresar(nuevo_cliente(app), "555555", "2015-06-15")
     fecha_errada = ingresar(nuevo_cliente(app), "111", "2001-01-01")
