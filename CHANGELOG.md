@@ -4,7 +4,17 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 `coopetrol/estatutos:X.Y.Z`. Para volver a una versión anterior ver
 "Volver a una versión anterior" en `DESPLIEGUE_DOCKER.md`.
 
-## Sin publicar
+## 1.6.0 — 2026-12-24
+
+**Al desplegar:**
+- El job de producción toma las carpetas del clon y de Tomcat de los secretos `PROD_APP_DIR` y
+  `PROD_TOMCAT_WEBAPPS` del entorno `produccion` (ya creados). Si falta `PROD_APP_DIR`, el job se
+  detiene sin cambiar nada. Después del despliegue, la variable de repositorio `PROD_APP_DIR` ya no
+  se usa y se puede borrar.
+- Sin cambios en la base de datos ni en los `.war` de Tomcat. Volver a 1.5.0 con `-Revertir` sigue
+  funcionando.
+- `actualizar.ps1` ejecutado a mano revisa el `.war` solo con `-Tomcat <carpeta webapps>` o con la
+  variable `TOMCAT_WEBAPPS`; si no, lo avisa.
 
 - Se retiraron archivos sin uso:
   - `seguridad.py`, un script de parcheo de un servidor anterior;
