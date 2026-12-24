@@ -25,13 +25,13 @@ max-complexity = 15
 "tests_e2e/*.py" = ["F401", "F811", "E501"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app", "bd", "migraciones", "notificaciones", "propuestas", "utils", "conftest", "test_app"]
+known-first-party = ["app", "bd", "fechas", "migraciones", "notificaciones", "propuestas", "utils", "conftest", "test_app"]
 
 # Tipado progresivo: se revisa el cuerpo de todas las funciones (check_untyped_defs), pero todavía no
 # se exige anotar cada firma; esa exigencia se activa por módulo a medida que app.py se divida.
 [tool.mypy]
 python_version = "3.12"
-files = ["app.py", "bd.py", "migraciones.py", "notificaciones.py", "propuestas", "serve.py", "utils"]
+files = ["app.py", "bd.py", "fechas.py", "migraciones.py", "notificaciones.py", "propuestas", "serve.py", "utils"]
 ignore_missing_imports = true
 warn_unused_ignores = true
 warn_redundant_casts = true
@@ -45,5 +45,5 @@ ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
 # Módulos separados de app.py: cada función declara los tipos de su firma.
-module = ["bd", "propuestas", "propuestas.*"]
+module = ["bd", "fechas", "propuestas", "propuestas.*"]
 disallow_untyped_defs = true

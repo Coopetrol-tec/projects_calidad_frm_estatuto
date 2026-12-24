@@ -43,6 +43,7 @@ os.environ.update({
 
 import app as appmod  # noqa: E402
 import bd  # noqa: E402
+import fechas  # noqa: E402
 
 CLAVE = "Frase-de-pruebas-e2e-7"
 ASOCIADO = {"cedula": "71234567", "fecha": "2015-06-15", "nombre": "Asociada de Prueba"}
@@ -59,7 +60,7 @@ def _usuario(correo: str, rol: str, nombre: str) -> None:
             conn,
             "INSERT INTO admin_users (nombre, correo, rol, activo, password_hash, created_at) "
             "VALUES (?, ?, ?, 1, ?, ?)",
-            (nombre, correo, rol, generate_password_hash(CLAVE), appmod._ahora()),
+            (nombre, correo, rol, generate_password_hash(CLAVE), fechas.ahora()),
         )
         conn.commit()
     finally:

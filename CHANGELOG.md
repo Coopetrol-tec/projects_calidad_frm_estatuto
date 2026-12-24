@@ -11,6 +11,11 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
   `tests/test_propuestas.py`), las consultas en `repositorio.py` y la referencia al Estatuto en
   `referencias.py`. El acceso a la base pasa a `bd.py`. La ruta `/propuesta` hace lo mismo que antes:
   mismos mensajes, códigos de respuesta y datos guardados.
+- El panel de propuestas también sale de `app.py`: búsqueda, paginación y decisiones de la Comisión
+  en `propuestas/panel.py`, el Excel en `propuestas/exportacion.py` y sus consultas en
+  `propuestas/repositorio.py`. Las fechas pasan a `fechas.py`. El listado, el detalle, las
+  decisiones y el Excel no cambian. Una prueba nueva comprueba que, si falla el registro del
+  historial, la decisión no queda aplicada a medias.
 - El CI rechaza funciones con complejidad ciclomática mayor a 15 (`ruff`, regla C901) y exige tipos
   en las firmas de los módulos nuevos (`mypy`).
 

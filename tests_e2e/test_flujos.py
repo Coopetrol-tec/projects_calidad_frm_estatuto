@@ -6,6 +6,7 @@ from openpyxl import load_workbook
 from playwright.sync_api import Page, expect
 
 import bd
+import fechas
 from conftest import ADMIN, ASOCIADO, CLAVE, COMISION, appmod
 from propuestas.referencias import regla_que_bloquea
 from propuestas.repositorio import INSERTAR_PROPUESTA
@@ -63,7 +64,7 @@ def _propuesta_sembrada() -> int:
         i for i in appmod.load_structure()["items"]
         if i.get("articulo") and not i.get("continuation")
     )
-    ahora = appmod._ahora()
+    ahora = fechas.ahora()
     valores = (
         ASOCIADO["cedula"], ASOCIADO["nombre"], item.get("capitulo") or "", item.get("articulo") or "",
         item.get("paragrafo") or "", item.get("numeral") or "", item.get("literal") or "",

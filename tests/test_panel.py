@@ -406,6 +406,25 @@ def test_unifica_enlaza_ambas_propuestas_y_se_puede_revertir(app, admin, db):
     assert historial == [("unificada", f"#{destino}, #{otra}"), ("pendiente", None)]
 
 
+def test_si_falla_el_historial_la_decision_no_queda_a_medias(app, admin, db, monkeypatch):
+    import bd
+
+    destino = crear_propuesta(db)
+    pid = crear_propuesta(db)
+    original = bd.ejecutar_en
+
+    def fallar_en_el_historial(conn, sql, params=()):
+        if sql.startswith("INSERT INTO proposal_decisions"):
+            raise RuntimeError("falla simulada")
+        return original(conn, sql, params)
+
+    monkeypatch.setattr(bd, "ejecutar_en", fallar_en_el_historial)
+    r = decidir(admin, pid, "unificada", "Dicen lo mismo", unifica_con=str(destino), follow_redirects=True)
+    assert "No fue posible registrar la decisión" in r.get_data(as_text=True)
+    assert db.execute("SELECT estado FROM proposals WHERE id = ?", (pid,)).fetchone()[0] == "pendiente"
+    assert db.execute("SELECT COUNT(*) FROM proposal_unions WHERE proposal_id = ?", (pid,)).fetchone()[0] == 0
+
+
 def test_listado_filtra_por_estado_y_busca_por_numero(app, admin, db):
     pid = crear_propuesta(db, nombre="Filtro Estado")
     decidir(admin, pid, "rechazada", "No")
