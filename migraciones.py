@@ -431,11 +431,20 @@ def _m004_versiones_estatuto(ctx: Contexto):
     ctx.ejecutar("CREATE INDEX IF NOT EXISTS idx_proposals_version ON proposals (statute_version_id)")
 
 
+# -----------------------------------------------------------------------------
+# 5. Reintento de notificaciones: fecha del último intento, para espaciar los reintentos y
+#    detectar envíos interrumpidos (estado 'enviando').
+# -----------------------------------------------------------------------------
+def _m005_reintento_notificaciones(ctx: Contexto):
+    ctx.agregar_columna("notifications", "ultimo_intento_at TEXT")
+
+
 MIGRACIONES = (
     (1, "esquema inicial (1.4.0)", _m001_esquema_inicial),
     (2, "claves foráneas, dominios e índices", _m002_integridad),
     (3, "fechas con zona horaria", _m003_fechas_con_zona),
     (4, "versiones del Estatuto", _m004_versiones_estatuto),
+    (5, "reintento de notificaciones", _m005_reintento_notificaciones),
 )
 
 

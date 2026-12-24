@@ -27,6 +27,13 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
   - el panel avisa qué textos no editables ya no existen en el documento nuevo;
   - al actualizar, el Estatuto vigente queda como primera versión y las propuestas existentes se
     asocian a ella.
+- **Reintento de confirmaciones por correo**:
+  - cada 10 minutos (`NOTIFICACIONES_REINTENTO_MIN`) se reenvían las que quedaron pendientes por un
+    reinicio, las interrumpidas y las fallidas, hasta 8 intentos;
+  - ninguna se envía dos veces, aunque haya varios procesos;
+  - también se puede lanzar a mano con `python -m flask --app app reintentar-notificaciones`.
+- El listado de propuestas se pagina de 100 en 100, conservando la búsqueda y el filtro.
+- La estructura del Estatuto se lee una vez por cambio del archivo, no en cada petición.
 - `deploy\probar-restauracion.ps1`: si PostgreSQL está en el mismo servidor, entra por `127.0.0.1`
   (antes usaba la dirección de `DATABASE_URL`, que `pg_hba.conf` no admite para `postgres`).
 - Los mensajes de las herramientas de PostgreSQL ya no salen con caracteres cambiados en Windows

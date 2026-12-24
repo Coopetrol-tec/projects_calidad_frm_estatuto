@@ -27,6 +27,16 @@
           </tbody>
         </table>
       </div>
+      {% if total %}
+      <nav class="pagination" aria-label="Páginas de resultados">
+        <span>Mostrando {{ desde }}–{{ hasta }} de {{ total }}</span>
+        {% if paginas > 1 %}
+        {% if pagina > 1 %}<a class="btn btn--outline btn--small" rel="prev" href="{{ url_for('admin_proposals', q=q or None, estado=estado or None, pagina=pagina - 1) }}">Anterior</a>{% endif %}
+        <span>Página {{ pagina }} de {{ paginas }}</span>
+        {% if pagina < paginas %}<a class="btn btn--outline btn--small" rel="next" href="{{ url_for('admin_proposals', q=q or None, estado=estado or None, pagina=pagina + 1) }}">Siguiente</a>{% endif %}
+        {% endif %}
+      </nav>
+      {% endif %}
     </section>
   </div>
 </section>

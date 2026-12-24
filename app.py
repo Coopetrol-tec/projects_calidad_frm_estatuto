@@ -11,6 +11,7 @@ import secrets
 import shutil
 import sqlite3
 import tempfile
+import threading
 import time
 from collections import defaultdict
 from datetime import date, datetime, timedelta
@@ -402,13 +403,25 @@ def save_setting(key: str, value: str):
     )
 
 
+# La estructura (cientos de KB) se lee una vez por cambio del archivo, no en cada petición.
+# Quien la usa no la modifica: es compartida por todas las peticiones del proceso.
+_estructura_en_memoria = {"clave": None, "valor": None}
+
+
 def load_structure():
-    if not STATUTE_STRUCTURE.exists():
-        return {"pages": [], "items": [], "article_count": 0}
     try:
-        return json.loads(STATUTE_STRUCTURE.read_text(encoding="utf-8"))
+        estado = STATUTE_STRUCTURE.stat()
+    except OSError:
+        return {"pages": [], "items": [], "article_count": 0}
+    clave = (str(STATUTE_STRUCTURE), estado.st_mtime_ns, estado.st_size)
+    if _estructura_en_memoria["clave"] == clave:
+        return _estructura_en_memoria["valor"]
+    try:
+        valor = json.loads(STATUTE_STRUCTURE.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {"pages": [], "items": [], "article_count": 0}
+    _estructura_en_memoria.update(clave=clave, valor=valor)
+    return valor
 
 
 def ensure_statute_processed():
@@ -1593,6 +1606,127 @@ def notify_registration_finished(cedula, proposal_ids):
         return ""
 
 
+# Reintento de confirmaciones: las que quedaron 'pendiente' porque la aplicación se reinició durante
+# el envío en segundo plano, las interrumpidas ('enviando') y las que fallaron ('error'), hasta un
+# máximo de intentos. Cada una se reserva con un UPDATE condicional antes de enviarla: aunque varios
+# procesos revisen a la vez, ningún correo sale dos veces.
+NOTIFICACION_ESPERA_PENDIENTE = timedelta(minutes=15)
+NOTIFICACION_ESPERA_ERROR = timedelta(minutes=30)
+NOTIFICACION_MAX_INTENTOS = 8
+
+
+def _notificacion_vencida(fila, ahora) -> bool:
+    estado = fila["estado"]
+    referencia = _fecha(fila["ultimo_intento_at"] or fila["created_at"])
+    if estado in ("pendiente", "enviando"):
+        return referencia + NOTIFICACION_ESPERA_PENDIENTE <= ahora
+    return int(fila["intentos"]) < NOTIFICACION_MAX_INTENTOS and referencia + NOTIFICACION_ESPERA_ERROR <= ahora
+
+
+def reintentar_notificaciones() -> dict:
+    """Envía las confirmaciones pendientes o fallidas que ya cumplieron su espera. Devuelve el
+    resumen {'enviadas': n, 'fallidas': n}."""
+    resumen = {"enviadas": 0, "fallidas": 0}
+    if not notificaciones.correo_configurado():
+        return resumen
+    conn = _connect_database()
+    try:
+        ahora = datetime.now().astimezone()
+        candidatas = [
+            dict(f) for f in _direct_execute(
+                conn,
+                "SELECT id, cedula, destino, proposal_ids, estado, intentos, created_at, ultimo_intento_at "
+                "FROM notifications WHERE estado IN ('pendiente', 'enviando', 'error') ORDER BY id",
+            ).fetchall()
+        ]
+        conn.commit()
+        for fila in candidatas:
+            if not fila["destino"] or not _notificacion_vencida(fila, ahora):
+                continue
+            reservada = _direct_execute(
+                conn,
+                "UPDATE notifications SET estado = 'enviando', ultimo_intento_at = ? "
+                "WHERE id = ? AND estado = ? AND intentos = ?",
+                (_ahora(), fila["id"], fila["estado"], fila["intentos"]),
+            ).rowcount
+            conn.commit()
+            if reservada != 1:
+                continue  # otro proceso la tomó
+            intentos = int(fila["intentos"]) + 1
+            try:
+                ids = [int(i) for i in fila["proposal_ids"].split(",") if i.strip().isdigit()]
+                marcas = ", ".join("?" for _ in ids)
+                propuestas = [dict(p) for p in _direct_execute(
+                    conn,
+                    "SELECT id, capitulo, articulo, paragrafo, numeral, literal, tipo_cambio, created_at "  # nosec B608
+                    f"FROM proposals WHERE cedula = ? AND id IN ({marcas}) ORDER BY id",
+                    (fila["cedula"], *ids),
+                ).fetchall()] if ids else []
+                if not propuestas:
+                    raise ValueError("las propuestas de la notificación ya no existen")
+                asociado = _direct_execute(
+                    conn, "SELECT nombre FROM associates WHERE cedula = ?", (fila["cedula"],)
+                ).fetchone()
+                nombre = ((asociado["nombre"] if asociado else "") or "").strip()
+                mensaje = notificaciones.construir_mensaje(fila["destino"], nombre, propuestas, app.config["APP_NAME"])
+                notificaciones.enviar(mensaje)
+                _direct_execute(
+                    conn,
+                    "UPDATE notifications SET estado = 'enviado', intentos = ?, error = NULL, sent_at = ? WHERE id = ?",
+                    (intentos, _ahora(), fila["id"]),
+                )
+                resumen["enviadas"] += 1
+            except Exception as exc:  # noqa: BLE001 - se registra y se reintenta en otra ronda
+                _direct_execute(
+                    conn, "UPDATE notifications SET estado = 'error', intentos = ?, error = ? WHERE id = ?",
+                    (intentos, notificaciones.limpiar_error(exc), fila["id"]),
+                )
+                resumen["fallidas"] += 1
+            conn.commit()
+            audit_log.info("Reintento de notificación id=%s intento=%s", fila["id"], intentos)
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return resumen
+
+
+# El reintento corre en un hilo de cada proceso, que arranca con la primera petición (no al
+# importar: gunicorn --preload crea los procesos con fork después de importar).
+NOTIFICACIONES_REINTENTO_MIN = int(os.getenv("NOTIFICACIONES_REINTENTO_MIN") or 10)
+_hilo_reintentos = {"iniciado": False}
+_hilo_reintentos_lock = threading.Lock()
+
+
+def _ciclo_reintentos():
+    while True:
+        time.sleep(NOTIFICACIONES_REINTENTO_MIN * 60)
+        try:
+            resumen = reintentar_notificaciones()
+            if resumen["enviadas"] or resumen["fallidas"]:
+                audit_log.info("Reintento de notificaciones enviadas=%s fallidas=%s", resumen["enviadas"], resumen["fallidas"])
+        except Exception:
+            audit_log.exception("Error en el reintento periódico de notificaciones")
+
+
+@app.before_request
+def iniciar_reintentos():
+    if NOTIFICACIONES_REINTENTO_MIN <= 0 or _hilo_reintentos["iniciado"]:
+        return
+    with _hilo_reintentos_lock:
+        if not _hilo_reintentos["iniciado"]:
+            _hilo_reintentos["iniciado"] = True
+            threading.Thread(target=_ciclo_reintentos, name="reintento-notificaciones", daemon=True).start()
+
+
+@app.cli.command("reintentar-notificaciones")
+def reintentar_notificaciones_cli():
+    """Envía ya las confirmaciones pendientes o fallidas que cumplieron su espera."""
+    resumen = reintentar_notificaciones()
+    click.echo(f"Enviadas: {resumen['enviadas']} · Fallidas: {resumen['fallidas']}")
+
+
 @app.route("/finalizar", methods=["POST"])
 def member_finish():
     """Botón "Finalizar registro": notifica al asociado y cierra la sesión."""
@@ -2322,6 +2456,9 @@ def admin_settings():
     return redirect(url_for("admin_dashboard", section="configuracion"))
 
 
+PROPUESTAS_POR_PAGINA = 100
+
+
 @app.route("/admin/propuestas")
 def admin_proposals():
     guard = admin_guard(ROL_ADMIN, ROL_COMISION)
@@ -2347,16 +2484,24 @@ def admin_proposals():
         params.append(estado)
     # condiciones solo contiene textos fijos con marcadores "?"; los valores van en params.
     where = f"WHERE {' AND '.join(condiciones)}" if condiciones else ""
+    total = int(fetchone(f"SELECT COUNT(*) AS total FROM proposals {where}", tuple(params))["total"])  # nosec B608
+    paginas = max(1, math.ceil(total / PROPUESTAS_POR_PAGINA))
+    pagina = min(max(request.args.get("pagina", 1, type=int) or 1, 1), paginas)
     consulta = (
         "SELECT id, cedula, nombre, capitulo, articulo, paragrafo, tipo_cambio, estado, created_at "
-        f"FROM proposals {where} ORDER BY id DESC"  # nosec B608
+        f"FROM proposals {where} ORDER BY id DESC LIMIT ? OFFSET ?"  # nosec B608
     )
-    rows = fetchall(consulta, tuple(params))
+    rows = fetchall(consulta, (*params, PROPUESTAS_POR_PAGINA, (pagina - 1) * PROPUESTAS_POR_PAGINA))
     conteo = {key: 0 for key in ESTADOS}
     for row in fetchall("SELECT estado, COUNT(*) AS total FROM proposals GROUP BY estado"):
         if row["estado"] in conteo:
             conteo[row["estado"]] = int(row["total"])
-    return render_template("admin_proposals.html", rows=rows, q=q, estado=estado, conteo=conteo)
+    return render_template(
+        "admin_proposals.html", rows=rows, q=q, estado=estado, conteo=conteo,
+        total=total, pagina=pagina, paginas=paginas,
+        desde=(pagina - 1) * PROPUESTAS_POR_PAGINA + 1 if total else 0,
+        hasta=min(pagina * PROPUESTAS_POR_PAGINA, total),
+    )
 
 
 MAX_OBSERVACION = 2000

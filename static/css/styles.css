@@ -391,6 +391,7 @@ input:focus, select:focus, textarea:focus {
 .search-form { display: flex; gap: 10px; margin: 16px 0; }
 .search-form input { flex: 1; }
 .table-wrap { overflow: auto; }
+.pagination { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: flex-end; margin-top: 16px; color: var(--muted); }
 .clean-table { width: 100%; border-collapse: collapse; }
 .clean-table th, .clean-table td { padding: 11px 10px; border-bottom: 1px solid #edf1ef; text-align: left; vertical-align: top; }
 .clean-table th { color: var(--muted); font-size: .82rem; letter-spacing: .02em; font-weight: 800; }

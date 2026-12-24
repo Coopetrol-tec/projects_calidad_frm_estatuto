@@ -240,3 +240,33 @@ def test_rf09_cada_asociado_ve_solo_sus_confirmaciones(app, base, referencia):
     r = luis.get(f"/gracias/{propia}")
     assert r.status_code == 302 and r.headers["Location"].endswith("/propuesta")
     assert nuevo_cliente(app).get(f"/gracias/{propia}").status_code == 302  # sin sesión
+
+
+# --- Rendimiento: paginación y caché de la estructura (REN-01, REN-03) ----------------
+
+def test_el_listado_de_propuestas_se_pagina_y_conserva_los_filtros(app, admin, db, monkeypatch):
+    monkeypatch.setattr(app, "PROPUESTAS_POR_PAGINA", 5)
+    db.executemany(
+        "INSERT INTO proposals (cedula, nombre, articulo, tipo_cambio, propuesta, consentimiento_at, created_at) "
+        "VALUES ('555', 'Paginación', '5', 'Adición', 'Propuesta de paginación', ?, ?)",
+        [("2026-12-01T10:00:00-05:00", "2026-12-01T10:00:00-05:00")] * 6,
+    )
+    db.commit()
+    total = db.execute("SELECT COUNT(*) FROM proposals").fetchone()[0]
+    html = admin.get("/admin/propuestas").get_data(as_text=True)
+    assert f"Mostrando 1–5 de {total}" in html and "pagina=2" in html
+    assert html.count("/admin/propuestas/") >= 5
+    ultima = (total + 4) // 5
+    html = admin.get(f"/admin/propuestas?pagina={ultima + 7}").get_data(as_text=True)  # fuera de rango → última
+    assert f"Página {ultima} de {ultima}" in html and "Siguiente" not in html
+    html = admin.get("/admin/propuestas?estado=pendiente&q=Propuesta").get_data(as_text=True)
+    if "pagina=2" in html:
+        assert "estado=pendiente" in html.split('rel="next"')[1].split(">")[0]
+
+
+def test_la_estructura_se_lee_una_vez_por_cambio_del_archivo(app, estatuto_temporal):
+    with app.app.app_context():
+        primera = app.load_structure()
+        assert app.load_structure() is primera
+        app.STATUTE_STRUCTURE.write_text('{"pages": [], "items": [], "article_count": 7}', encoding="utf-8")
+        assert app.load_structure()["article_count"] == 7
