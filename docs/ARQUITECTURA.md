@@ -1,8 +1,9 @@
 # Arquitectura
 
-Vista de la aplicación en dos niveles del modelo C4 (contexto y contenedores), su modelo de datos
-y las decisiones de diseño vigentes. La operación (servidores, puertos, despliegue) está en
-[DESPLIEGUE_DOCKER.md](../DESPLIEGUE_DOCKER.md) y los requisitos en [REQUISITOS.md](REQUISITOS.md).
+Vista de la aplicación en dos niveles del modelo C4 (contexto y contenedores), su modelo de datos,
+las decisiones de diseño vigentes y las convenciones de código. La operación (servidores, puertos,
+despliegue) está en [DESPLIEGUE_DOCKER.md](../DESPLIEGUE_DOCKER.md) y los requisitos en
+[REQUISITOS.md](REQUISITOS.md).
 
 ## 1. Contexto (C4, nivel 1)
 
@@ -126,3 +127,18 @@ reemplaza se marca como sustituida, sin borrarla.
 | D-08 | Contraseñas comunes validadas con una lista local | La contraseña no debe salir del servidor | `utils/claves_comunes.txt` se regenera con el mismo módulo |
 | D-09 | Contenedores sin privilegios de administrador y con límites de recursos | Reducir el impacto de una falla o un abuso | `ContainerUser` en Windows y `appuser` en Linux; permisos de volúmenes ajustados al desplegar |
 | D-10 | Dependencias fijadas por hash e imágenes base por digest | Construcciones repetibles y sin paquetes alterados | Regenerar los `.lock` al cambiar `requirements*.txt` (el CI lo comprueba) |
+
+## 5. Convenciones de código
+
+Aplican al código nuevo. El código existente no se renombra solo por la convención: los nombres
+de tablas y columnas cambiarían el esquema, y los de rutas, las direcciones que ya se usan.
+
+| Tema | Convención | Ejemplos vigentes |
+|---|---|---|
+| Idioma | El dominio del negocio va en español: tablas, columnas, funciones, variables, mensajes, comentarios y archivos nuevos. Los términos de una biblioteca o protocolo se dejan como los usa (`request`, `session`, `hash`, `token`) | `statute_versions` (anterior a la convención) frente a `limites_intentos`, `registrar_accion`, `confirmacion_final.js` |
+| Python | `snake_case`; constantes en mayúsculas; tipos en las firmas nuevas. `ruff` y `mypy` (configurados en `pyproject.toml`) se ejecutan en el CI | `MAX_CUERPO_FORMULARIO`, `validar_clave()` |
+| JavaScript | `camelCase` para funciones y variables; un archivo por pantalla o componente en `static/js/` | `iniciarModalidadPropuesta` |
+| HTML y CSS | `id` en `camelCase`; clases CSS en minúsculas con guiones (bloque y `__elemento` donde ya se usa) | `#confirmacionFinalRegistro`, `.proposal-modal__dialog` |
+| Archivos estáticos | Sin número de versión en el nombre ni `?v=` escrito a mano: `url_for('static', ...)` agrega `?v=` con la fecha de modificación del archivo | `js/confirmacion_final.js` |
+| Esquema | Solo con una migración nueva al final de `MIGRACIONES` (ver la regla en el README) | `migraciones.py` |
+| Commits y documentación | En español, en tiempo presente, explicando el porqué | — |

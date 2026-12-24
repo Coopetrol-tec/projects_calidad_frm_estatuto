@@ -36,13 +36,13 @@ from flask import (
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill
 from werkzeug.middleware.proxy_fix import ProxyFix
-from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash, safe_join
 from werkzeug.utils import secure_filename
 
 import migraciones
 import notificaciones
 from utils import claves_comunes
-from utils.statute_parser import PARSER_VERSION, process_statute_pdf
+from utils.statute_parser import PARSER_VERSION, PdfFueraDeLimites, process_statute_pdf, revisar_limites
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
@@ -156,7 +156,7 @@ except OSError:
     APP_VERSION = "desconocida"
 audit_log.info("Iniciando aplicación versión=%s", APP_VERSION)
 
-# Detrás de un proxy inverso (nginx/IIS) se respetan X-Forwarded-For/Proto/Host/Port.
+# Detrás de un proxy inverso (Tomcat en producción) se respetan X-Forwarded-For/Proto/Host/Port.
 if _env_flag("BEHIND_PROXY", False):
     app.wsgi_app = ProxyFix(app.wsgi_app,  # type: ignore[method-assign]
                             x_for=1, x_proto=1, x_host=1, x_port=1)
@@ -357,6 +357,21 @@ def inject_globals():
         "ROL_ADMIN": ROL_ADMIN,
         "ESTADOS": ESTADOS,
     }
+
+
+@app.url_defaults
+def version_de_estaticos(endpoint, values):
+    """url_for('static', ...) agrega ?v=<fecha de modificación del archivo>.
+
+    El navegador conserva en caché CSS, JS e imágenes, y pide el archivo de nuevo cuando cambia
+    (al desplegar una versión), sin poner números de versión a mano en las plantillas ni en el
+    nombre. La carpeta (filename='') queda sin versión: el JavaScript le agrega rutas.
+    """
+    if endpoint != "static" or not values.get("filename") or "v" in values:
+        return
+    ruta = safe_join(str(app.static_folder), values["filename"])
+    if ruta and os.path.isfile(ruta):
+        values["v"] = int(os.path.getmtime(ruta))
 
 
 def normalize_cedula(value) -> str:
@@ -2332,6 +2347,29 @@ def admin_load_associates():
     return redirect(url_for("admin_dashboard", section="asociados"))
 
 
+PDF_INVALIDO = "El archivo no es un PDF válido o está protegido con contraseña."
+
+
+def motivo_pdf_rechazado(contenido: bytes) -> str | None:
+    """None si el PDF se puede procesar; si no, el motivo que se muestra al administrador."""
+    if contenido[:5] != b"%PDF-":
+        return PDF_INVALIDO
+    import pymupdf
+
+    try:
+        # Desde memoria: si el PDF está dañado, PyMuPDF no deja el temporal abierto (en Windows
+        # impediría borrarlo).
+        with pymupdf.open(stream=contenido, filetype="pdf") as doc:
+            if doc.page_count == 0 or doc.needs_pass:
+                return PDF_INVALIDO
+            revisar_limites(doc)
+    except PdfFueraDeLimites as error:  # antes que ValueError, de la que deriva
+        return f"No se reemplazó el Estatuto: {error}"
+    except (RuntimeError, ValueError):
+        return PDF_INVALIDO
+    return None
+
+
 @app.route("/admin/estatuto/cargar", methods=["POST"])
 def admin_load_statute():
     guard = admin_guard()
@@ -2358,64 +2396,67 @@ def admin_load_statute():
         )
         return redirect(url_for("admin_dashboard", section="estatuto"))
 
-    # Se valida en un archivo temporal: si no es un PDF real, el Estatuto vigente no se toca.
+    # Se valida y se procesa desde un archivo temporal: el Estatuto vigente (PDF, estructura e
+    # imágenes) solo se reemplaza si todo termina bien.
     fd, tmp_name = tempfile.mkstemp(suffix=".pdf", dir=DATA_DIR)
     os.close(fd)
     tmp_path = Path(tmp_name)
     try:
-        uploaded.save(tmp_path)
-        contenido = tmp_path.read_bytes()
-        is_pdf = contenido[:5] == b"%PDF-"
-        if is_pdf:
-            import pymupdf
-
-            # Desde memoria: si el PDF está dañado, PyMuPDF no deja el temporal abierto
-            # (en Windows impediría borrarlo).
-            try:
-                with pymupdf.open(stream=contenido, filetype="pdf") as doc:
-                    is_pdf = doc.page_count > 0 and not doc.needs_pass
-            except (RuntimeError, ValueError):
-                is_pdf = False
-        if not is_pdf:
-            flash("El archivo no es un PDF válido o está protegido con contraseña.", "error")
+        try:
+            uploaded.save(tmp_path)
+            motivo = motivo_pdf_rechazado(tmp_path.read_bytes())
+        except Exception:
+            audit_log.exception("Error validando el PDF del Estatuto")
+            motivo = PDF_INVALIDO
+        if motivo:
+            flash(motivo, "error")
+            return redirect(url_for("admin_dashboard", section="estatuto"))
+        try:
+            result = process_statute_pdf(str(tmp_path), str(STATUTE_STRUCTURE), str(PAGE_IMAGES_DIR))
+        except PdfFueraDeLimites as error:
+            audit_log.warning("Estatuto rechazado por los límites de procesamiento: %s", error)
+            flash(f"No se reemplazó el Estatuto: {error}", "error")
+            return redirect(url_for("admin_dashboard", section="estatuto"))
+        except Exception:
+            audit_log.exception("Error procesando el PDF del Estatuto")
+            flash("No se reemplazó el Estatuto: no fue posible procesar el PDF. Revise el registro de la "
+                  "aplicación.", "error")
             return redirect(url_for("admin_dashboard", section="estatuto"))
         os.replace(tmp_path, STATUTE_PDF)
-    except Exception:
-        audit_log.exception("Error validando el PDF del Estatuto")
-        flash("El archivo no es un PDF válido.", "error")
-        return redirect(url_for("admin_dashboard", section="estatuto"))
     finally:
         tmp_path.unlink(missing_ok=True)
 
+    articulos, zonas = result.get("article_count", 0), len(result.get("items", []))
     try:
-        result = process_statute_pdf(str(STATUTE_PDF), str(STATUTE_STRUCTURE), str(PAGE_IMAGES_DIR))
-        articulos, zonas = result.get("article_count", 0), len(result.get("items", []))
         conn = get_db()
         version_id = registrar_version_estatuto(
             conn, "carga", articulos=articulos, zonas=zonas,
             nombre_archivo=secure_filename(uploaded.filename), usuario_id=current_admin()["id"],
         )
         conn.commit()
-        audit_log.info("Estatuto reemplazado ip=%s version=%s articulos=%s", client_ip(), version_id, articulos)
-        registrar_accion(
-            "estatuto_cargado",
-            f"version={version_id} articulos={articulos} propuestas_existentes={propuestas_existentes}",
-        )
-        flash(
-            f"Estatuto actualizado correctamente (versión {version_id}): {articulos} artículos "
-            f"y {zonas} zonas seleccionables.",
-            "success",
-        )
-        sin_referencia = [r for r in get_statute_restrictions() if not _structure_has_reference(result, r)]
-        if sin_referencia:
-            flash(
-                f"{len(sin_referencia)} textos no editables activos no se encuentran en el Estatuto nuevo. "
-                "Revíselos en «Textos no editables».",
-                "error",
-            )
     except Exception:
-        audit_log.exception("Error procesando el PDF del Estatuto")
-        flash("El PDF se guardó, pero no fue posible procesarlo. Revise el registro de la aplicación.", "error")
+        # Al arrancar, sincronizar_version_estatuto registra el PDF vigente si falta su versión.
+        audit_log.exception("Error registrando la versión del Estatuto")
+        flash("El Estatuto se reemplazó, pero no se pudo registrar su versión. Revise el registro de la "
+              "aplicación.", "error")
+        return redirect(url_for("admin_dashboard", section="estatuto"))
+    audit_log.info("Estatuto reemplazado ip=%s version=%s articulos=%s", client_ip(), version_id, articulos)
+    registrar_accion(
+        "estatuto_cargado",
+        f"version={version_id} articulos={articulos} propuestas_existentes={propuestas_existentes}",
+    )
+    flash(
+        f"Estatuto actualizado correctamente (versión {version_id}): {articulos} artículos "
+        f"y {zonas} zonas seleccionables.",
+        "success",
+    )
+    sin_referencia = [r for r in get_statute_restrictions() if not _structure_has_reference(result, r)]
+    if sin_referencia:
+        flash(
+            f"{len(sin_referencia)} textos no editables activos no se encuentran en el Estatuto nuevo. "
+            "Revíselos en «Textos no editables».",
+            "error",
+        )
     return redirect(url_for("admin_dashboard", section="estatuto"))
 
 

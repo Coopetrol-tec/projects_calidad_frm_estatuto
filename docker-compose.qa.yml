@@ -1,6 +1,6 @@
-# Entorno de QA en Linux (servidor 192.168.252.59).
+# Entorno de QA en Linux (servidor de la red interna).
 # Uso: sudo docker compose -f docker-compose.qa.yml up -d --build
-# URL: http://192.168.252.59:8546/estatutos/  (solo red interna, sin TLS)
+# URL: http://<servidor de QA>:8546/estatutos/  (solo red interna, sin TLS)
 name: estatutos-qa
 
 # Docker rota los logs de cada contenedor (5 archivos de 10 MB). Antes de reemplazar el

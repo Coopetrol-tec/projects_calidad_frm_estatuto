@@ -2,8 +2,8 @@
 # Instala (una sola vez) el runner de GitHub Actions que despliega QA en cada push a develop.
 # Si el runner ya existe, no use este script: use deploy/qa/configurar-runner.sh.
 #
-# Uso, como pqrs en el servidor de QA, con el clon actualizado:
-#   cd ~/estatutos-qa
+# Uso, en el servidor de QA, como el usuario dueño del clon de QA y con el clon actualizado:
+#   cd <clon de QA>
 #   git fetch https://github.com/Coopetrol-tec/projects_calidad_frm_estatuto.git develop
 #   git checkout --detach FETCH_HEAD
 #   bash deploy/qa/instalar-runner.sh <TOKEN>
@@ -17,8 +17,9 @@ TOKEN="${1:-}"
 REPO_URL="https://github.com/Coopetrol-tec/projects_calidad_frm_estatuto"
 RUNNER_VERSION="2.339.1"
 RUNNER_SHA256="54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f"
-APP_USER="pqrs"
-APP_DIR="/home/pqrs/estatutos-qa"
+# El clon de QA es el que contiene este script, y quien lo ejecuta es su dueño.
+APP_USER="$(whoami)"
+APP_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 RUNNER_USER="estatutos-runner"
 RUNNER_HOME="/var/lib/estatutos-runner"
 RUNNER_DIR="/opt/actions-runner-estatutos"   # debe coincidir con configurar-runner.sh
@@ -29,15 +30,14 @@ info() { echo "==> $*"; }
 [[ -n "$TOKEN" ]] || fallar "Indique el token: bash deploy/qa/instalar-runner.sh <TOKEN>"
 
 # 1. Comprobaciones previas: no se cambia nada si alguna falla.
-[[ "$(whoami)" == "$APP_USER" ]] || fallar "Ejecútelo como $APP_USER."
+[[ "$(stat -c %U "$APP_DIR")" == "$APP_USER" ]] || fallar "Ejecútelo como el dueño del clon $APP_DIR."
 [[ "$(uname -m)" == "x86_64" ]] || fallar "Arquitectura $(uname -m): este script instala el runner linux-x64."
-[[ "$(cd "$(dirname "$0")/../.." && pwd)" == "$APP_DIR" ]] || fallar "Ejecútelo desde el clon $APP_DIR."
 [[ -f "$APP_DIR/.env.qa" ]] || fallar "No existe $APP_DIR/.env.qa."
 [[ -z "$(git -C "$APP_DIR" status --porcelain --untracked-files=no)" ]] \
     || fallar "Hay cambios locales sin commit en $APP_DIR: el despliegue automático los rechazaría."
 [[ ! -f "$RUNNER_DIR/.runner" ]] || fallar "Ya hay un runner configurado en $RUNNER_DIR (use configurar-runner.sh)."
-[[ ! -f "/home/pqrs/actions-runner-estatutos/.runner" ]] \
-    || fallar "Ya hay un runner en /home/pqrs/actions-runner-estatutos: use sudo bash deploy/qa/configurar-runner.sh."
+[[ ! -f "$HOME/actions-runner-estatutos/.runner" ]] \
+    || fallar "Ya hay un runner en $HOME/actions-runner-estatutos: use sudo bash deploy/qa/configurar-runner.sh."
 curl -fsS -o /dev/null --max-time 15 https://api.github.com \
     || fallar "El servidor no alcanza https://api.github.com: el runner necesita salida HTTPS hacia GitHub."
 sudo -v || fallar "Se necesita sudo para instalar el servicio y el permiso de despliegue."

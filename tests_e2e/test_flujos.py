@@ -112,7 +112,7 @@ def test_asociado_valida_sus_datos_registra_una_propuesta_y_finaliza(page: Page)
     revisar_accesibilidad(page, "Propuesta registrada")
 
     page.click("button[type=submit]:has-text('Finalizar registro')")
-    expect(page.locator("#confirmacionFinalRegistroV9")).to_be_visible()
+    expect(page.locator("#confirmacionFinalRegistro")).to_be_visible()
     revisar_accesibilidad(page, "Confirmación al finalizar")
 
 

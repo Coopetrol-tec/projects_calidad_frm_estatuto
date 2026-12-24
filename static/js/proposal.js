@@ -491,9 +491,9 @@
   }
 })();
 
-// CAMPOS_PROPUESTA_V9
+// Modalidad: el nombre del grupo solo se pide para "Propuesta de grupo".
 (function () {
-  function iniciarModalidadPropuestaV9() {
+  function iniciarModalidadPropuesta() {
     const modalidad = document.getElementById("modalidad_propuesta");
     const contenedor = document.getElementById("grupo_propuesta_contenedor");
     const grupo = document.getElementById("grupo_propuesta");
@@ -521,9 +521,9 @@
   if (document.readyState === "loading") {
     document.addEventListener(
       "DOMContentLoaded",
-      iniciarModalidadPropuestaV9
+      iniciarModalidadPropuesta
     );
   } else {
-    iniciarModalidadPropuestaV9();
+    iniciarModalidadPropuesta();
   }
 })();

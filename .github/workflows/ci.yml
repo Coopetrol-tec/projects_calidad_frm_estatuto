@@ -85,11 +85,14 @@ jobs:
         run: python -m mypy
 
       - name: Compilar código Python
-        run: python -m compileall -q app.py migraciones.py notificaciones.py seguridad.py serve.py utils
+        run: python -m compileall -q app.py migraciones.py notificaciones.py serve.py utils
 
       - name: Validar scripts de despliegue
         run: |
           for f in deploy/qa.sh deploy/qa/*; do bash -n "$f"; done
+          # El despliegue de QA es una plantilla: configurar-runner.sh fija el clon y su dueño al instalarlo.
+          sed -e "s|@APP_DIR@|/srv/qa/clon|g" -e "s|@APP_USER@|usuario|g" deploy/qa/estatutos-qa-deploy | bash -n
+          ! grep -n "/home/" deploy/qa.sh deploy/qa/* || { echo "::error::Rutas de usuarios del servidor en deploy/qa."; exit 1; }
           # Los .ps1 corren en Windows PowerShell 5.1, que sin BOM lee el UTF-8 como ANSI.
           for f in $(git ls-files 'deploy/*.ps1'); do
             if LC_ALL=C grep -q $'[\x80-\xff]' "$f" && [ "$(head -c3 "$f" | od -An -tx1 | tr -d ' \n')" != "efbbbf" ]; then
@@ -208,9 +211,8 @@ jobs:
     # CICD_QA_ACTIVO=true (variable del repositorio) activa el despliegue una vez instalado el runner.
     if: vars.CICD_QA_ACTIVO == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/develop' && github.repository == 'Coopetrol-tec/projects_calidad_frm_estatuto'
     runs-on: [self-hosted, linux, estatutos-qa]
-    environment:
-      name: qa
-      url: http://192.168.252.59:8546/estatutos/
+    # Sin url: la página de despliegues del repositorio es pública y QA solo es de la red interna.
+    environment: qa
     concurrency:
       group: deploy-qa
       cancel-in-progress: false
@@ -241,12 +243,15 @@ jobs:
       # No se hace checkout en la carpeta del runner: se despliega desde el clon del servidor,
       # que tiene .env.production. Primero se cambia al commit aprobado para ejecutar la versión
       # de actualizar.ps1 que corresponde a ese commit.
+      # Las rutas del servidor son secretos del entorno "produccion" (no variables): así el log,
+      # público en este repositorio, las muestra como ***.
       - name: Desplegar
         shell: powershell
         env:
-          APP_DIR: ${{ vars.PROD_APP_DIR }}
+          APP_DIR: ${{ secrets.PROD_APP_DIR }}
+          TOMCAT_WEBAPPS: ${{ secrets.PROD_TOMCAT_WEBAPPS }}
         run: |
-          if (-not $env:APP_DIR) { Write-Host "::error::Defina la variable del repositorio PROD_APP_DIR."; exit 1 }
+          if (-not $env:APP_DIR) { Write-Host "::error::Defina el secreto PROD_APP_DIR del entorno produccion."; exit 1 }
           Set-Location $env:APP_DIR
           git fetch --tags origin +refs/heads/main:refs/remotes/origin/main
           if ($LASTEXITCODE -ne 0) { exit 1 }
@@ -262,7 +267,8 @@ jobs:
       - name: Desplegar instancia de empleados
         shell: powershell
         env:
-          APP_DIR: ${{ vars.PROD_APP_DIR }}
+          APP_DIR: ${{ secrets.PROD_APP_DIR }}
+          TOMCAT_WEBAPPS: ${{ secrets.PROD_TOMCAT_WEBAPPS }}
         run: |
           Set-Location $env:APP_DIR
           if (-not (Test-Path .env.empleados)) { Write-Host "Sin .env.empleados: no hay instancia de empleados en este servidor."; exit 0 }

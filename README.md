@@ -121,6 +121,10 @@ El proyecto incluye `data/estatuto.pdf` con su estructura (`data/estatuto_struct
 imágenes del visor. Al reemplazar el Estatuto desde el panel, la aplicación procesa el PDF de nuevo
 con PyMuPDF y conserva las propuestas y restricciones existentes sobre la nueva estructura.
 
+El PDF nuevo se procesa aparte. Solo reemplaza al vigente (PDF, estructura e imágenes) si termina
+bien. Se rechaza el PDF con más de 300 páginas, con páginas de más de unos 53 cm por lado o cuyo
+procesamiento tarde más de 120 segundos (`MAX_*` en `utils/statute_parser.py`).
+
 ## 6. Dependencias
 
 `requirements.txt` (aplicación) y `requirements-dev.txt` (pruebas y revisiones) declaran los rangos
@@ -142,9 +146,11 @@ templates/, static/     vistas, estilos y JavaScript
 data/                   Estatuto incluido (PDF y estructura)
 plantillas/             ejemplo de base de asociados
 deploy/                 scripts de despliegue, respaldo y runners
+deploy/tomcat/          proxy de Tomcat de cada instancia (.war)
 tests/, tests_pg/       pruebas automáticas (SQLite y PostgreSQL)
 tests_e2e/              recorridos en el navegador con revisión de accesibilidad
-Dockerfile*, docker-compose*.yml   imágenes Linux/Windows y Compose de QA
+Dockerfile*             imágenes de QA (Linux) y de producción (Windows)
+docker-compose.qa.yml   QA: aplicación y PostgreSQL
 ```
 
 ### Cambios en la base de datos
@@ -175,3 +181,7 @@ docker exec estatutos python -m flask --app app reintentar-notificaciones   # en
 - No incluya datos reales de asociados, contraseñas ni nombres de administradores en el código,
   los issues, los PR ni los logs del CI: el repositorio es público.
 - La sesión del asociado se guarda en el servidor: la cookie no lleva su documento, nombre ni fecha.
+- Las direcciones, rutas y cuentas de los servidores tampoco van en el repositorio: se documentan
+  con marcadores (`<servidor de QA>`, `<carpeta del clon>`) y en producción son secretos del
+  entorno (ver [docs/FLUJO_CI_CD.md § 7](docs/FLUJO_CI_CD.md#7-variables-secretos-y-activación)).
+- Para reportar una vulnerabilidad, siga [SECURITY.md](SECURITY.md): reporte privado, nunca un issue.

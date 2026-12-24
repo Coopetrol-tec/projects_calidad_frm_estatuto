@@ -19,14 +19,14 @@ Internet ─HTTPS:8546─► Tomcat 9 ─/estatutos/*─────────
                                                                                │
                                               PostgreSQL 16 en el host ◄───────┘ (una base por instancia)
 
-QA (Linux, 192.168.252.59, Docker Compose)
+QA (Linux, red interna, Docker Compose)
 
 Red interna ─HTTP:8546─► contenedor "app" (Gunicorn) ─► contenedor "db" (PostgreSQL 16)
 ```
 
 | | Producción | Empleados | QA |
 |---|---|---|---|
-| URL | `https://sistemas.coopetrol.coop:8546/estatutos/` | `…:8546/estatutos-empleados/` | `http://192.168.252.59:8546/estatutos/` |
+| URL | `https://sistemas.coopetrol.coop:8546/estatutos/` | `…:8546/estatutos-empleados/` | `http://<servidor de QA>:8546/estatutos/` (red interna) |
 | Rama | `main` | `main` | `develop` |
 | Contenedor | `estatutos` (puerto local 8547) | `estatutos-empleados` (8549) | `app` y `db` de `docker-compose.qa.yml` |
 | Imagen | `Dockerfile.windows` | `Dockerfile.windows` | `Dockerfile` |
@@ -46,9 +46,9 @@ Red interna ─HTTP:8546─► contenedor "app" (Gunicorn) ─► contenedor "db
 
 | Elemento | Detalle |
 |---|---|
-| Código | `C:\Users\Administrador\Documents\estatutos\Frm_Estatuto` (clon con la deploy key `.ssh\id_estatutos`) |
-| Proxy | `deploy\tomcat\estatutos.war` y `estatutos-empleados.war` en `webapps` de Tomcat 9 (`C:\prod\tomcat9java8\apache-tomcat-9.0.85`), que comparte el puerto 8546 con otros sistemas |
-| Base de datos | PostgreSQL 16 del host; `DATABASE_URL` usa `172.26.144.1` (los contenedores Windows no resuelven `host.docker.internal`) |
+| Código | Clon del repositorio en el servidor, con la deploy key `.ssh\id_estatutos`. Su carpeta es el secreto `PROD_APP_DIR` del entorno `produccion` |
+| Proxy | `deploy\tomcat\estatutos.war` y `estatutos-empleados.war` en la carpeta `webapps` de Tomcat 9 (secreto `PROD_TOMCAT_WEBAPPS`), que comparte el puerto 8546 con otros sistemas. Contenido: [deploy/tomcat/README.md](deploy/tomcat/README.md) |
+| Base de datos | PostgreSQL 16 del host; `DATABASE_URL` usa la IP del host en la red `nat` de Docker (`ipconfig`, adaptador `vEthernet (nat)`), porque los contenedores Windows no resuelven `host.docker.internal` |
 | Firewall | `actualizar.ps1` bloquea el acceso remoto a los puertos locales 8547/8549 (HTTP sin TLS): solo Tomcat llega a ellos |
 | Usuario del contenedor | `ContainerUser`, sin privilegios de administrador (desde 1.5.0); solo escribe en sus volúmenes |
 | Recursos | Cada contenedor: hasta 2 GB de memoria y 2 CPU |
@@ -63,6 +63,9 @@ carpeta del código):
 powershell -ExecutionPolicy Bypass -File deploy\actualizar.ps1 -Version v1.4.0
 powershell -ExecutionPolicy Bypass -File deploy\actualizar.ps1 -Entorno empleados -Version v1.4.0
 ```
+
+Para que revise también el `.war` de Tomcat, agregue `-Tomcat <carpeta webapps>` o defina antes
+`$env:TOMCAT_WEBAPPS`; sin eso, avisa y no lo toca.
 
 El script:
 
@@ -111,8 +114,8 @@ El CI la despliega solo si el servidor tiene `.env.empleados`.
 ## 3. QA (Linux)
 
 El CI despliega cada push a `develop` con un runner aislado (ver
-[docs/FLUJO_CI_CD.md § 6.1](docs/FLUJO_CI_CD.md#61-qa-linux-servidor-19216825259-usuario-pqrs)).
-A mano, en `~/estatutos-qa`:
+[docs/FLUJO_CI_CD.md § 6.1](docs/FLUJO_CI_CD.md#61-qa-linux)).
+A mano, en el clon de QA (`~/estatutos-qa` del usuario que despliega):
 
 ```bash
 sudo deploy/qa.sh estado              # versión actual, anterior, imágenes y copias de la base
@@ -213,19 +216,9 @@ queda en la tabla `notifications`; un fallo de correo nunca impide finalizar el 
 
 ## Anexo: variantes no vigentes
 
-Se conservan como referencia; **no** describen cómo está desplegado hoy.
-
-### Contenedores Linux con nginx (`docker-compose.yml`)
-
-Variante con `proxy` (nginx con TLS, configuración en `nginx/`), `app` (Gunicorn) y `db`
-(PostgreSQL) en un mismo Compose. Requiere Docker con contenedores Linux (WSL2 o una VM Linux),
-el certificado en `certs/fullchain.pem` y `certs/privkey.pem`, y un `.env.production` con
-`POSTGRES_PASSWORD` igual a la clave de `DATABASE_URL` (host `db`). Se levanta con
-`docker compose build && docker compose up -d`.
-
-Con IIS en lugar de nginx: publicar `app` en `127.0.0.1:8000` y crear en IIS (URL Rewrite + ARR)
-una regla que reenvíe `estatutos/(.*)` a `http://127.0.0.1:8000/estatutos/{R:1}`, conservando el
-host y con el encabezado `X-Forwarded-Proto: https`.
+Siguen disponibles en los scripts; **no** describen cómo está desplegado hoy. Las configuraciones
+de otras arquitecturas (Linux con nginx en `docker-compose.yml`, Windows con SQLite en
+`docker-compose.windows.yml`) se retiraron en 1.6.0: siguen en el historial de git hasta la 1.5.0.
 
 ### QA en Windows
 

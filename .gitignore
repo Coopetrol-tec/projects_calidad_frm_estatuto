@@ -21,3 +21,6 @@ htmlcov/
 
 # Copias de las versiones del Estatuto (se generan al arrancar o al cargar un PDF)
 data/versiones/
+
+# Datos de los servidores (direcciones, rutas, cuentas): solo en el equipo de quien administra.
+*.local.md

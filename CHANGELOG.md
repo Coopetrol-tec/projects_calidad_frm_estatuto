@@ -4,6 +4,54 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 `coopetrol/estatutos:X.Y.Z`. Para volver a una versión anterior ver
 "Volver a una versión anterior" en `DESPLIEGUE_DOCKER.md`.
 
+## 1.6.0 — 2026-12-24
+
+**Al desplegar:**
+- El job de producción toma las carpetas del clon y de Tomcat de los secretos `PROD_APP_DIR` y
+  `PROD_TOMCAT_WEBAPPS` del entorno `produccion` (ya creados). Si falta `PROD_APP_DIR`, el job se
+  detiene sin cambiar nada. Después del despliegue, la variable de repositorio `PROD_APP_DIR` ya no
+  se usa y se puede borrar.
+- Sin cambios en la base de datos ni en los `.war` de Tomcat. Volver a 1.5.0 con `-Revertir` sigue
+  funcionando.
+- `actualizar.ps1` ejecutado a mano revisa el `.war` solo con `-Tomcat <carpeta webapps>` o con la
+  variable `TOMCAT_WEBAPPS`; si no, lo avisa.
+
+- Se retiraron archivos sin uso:
+  - `seguridad.py`, un script de parcheo de un servidor anterior;
+  - la dependencia `psycopg-pool`;
+  - las configuraciones de otras arquitecturas: `docker-compose.yml` con `nginx/`, y
+    `docker-compose.windows.yml` con `.env.production.windows.example`;
+  - las carpetas expandidas de `deploy/tomcat`, que repetían el contenido de los `.war`.
+
+  Los `.war` no cambian. `deploy/tomcat/README.md` describe su contenido y
+  `tests/test_proxy_tomcat.py` lo comprueba en el CI.
+- Archivos estáticos: la URL de CSS, JS e imágenes lleva `?v=` con la fecha de modificación del
+  archivo, así que el navegador pide la versión nueva después de cada despliegue. Se quitaron los
+  `?v=N` escritos a mano y la versión del nombre de `finalization_confirmation_v9.js` (ahora
+  `confirmacion_final.js`) y de sus identificadores.
+- El bloque CSS de la confirmación final estaba definido dos veces; queda uno, con los valores que
+  ya se aplicaban.
+- `docs/ARQUITECTURA.md` incluye las convenciones de código (idioma y nombres) para el código nuevo.
+- **Carga del Estatuto**:
+  - el PDF nuevo se procesa aparte y solo reemplaza al vigente (PDF, estructura e imágenes) si
+    termina bien. Antes se reemplazaba primero, y si el procesamiento fallaba quedaba un PDF sin
+    estructura;
+  - se rechaza un PDF con más de 300 páginas, con páginas de más de unos 53 cm por lado o cuyo
+    procesamiento supere 120 segundos. El Estatuto vigente tiene 56 páginas.
+- `defusedxml` en las dependencias: `openpyxl` lo usa para leer de forma segura los Excel de la
+  base de asociados.
+- `SECURITY.md`: cómo reportar una vulnerabilidad de forma privada, plazos de respuesta y pruebas
+  permitidas.
+- El repositorio ya no contiene las direcciones, rutas ni cuentas de los servidores:
+  - la documentación usa marcadores;
+  - el despliegue de QA es una plantilla que `configurar-runner.sh` completa con el clon desde el
+    que se ejecuta y su dueño;
+  - en producción, la carpeta del clon y la de Tomcat son secretos del entorno `produccion`
+    (`PROD_APP_DIR` y `PROD_TOMCAT_WEBAPPS`), que el log público del CI muestra como `***`.
+    `actualizar.ps1` toma la carpeta de Tomcat de `-Tomcat` o de la variable `TOMCAT_WEBAPPS`.
+- Los `.lock` y `SECURITY.md` también requieren la revisión del administrador del repositorio
+  (`CODEOWNERS`).
+
 ## 1.5.0 — 2026-12-24
 
 **Al desplegar:**

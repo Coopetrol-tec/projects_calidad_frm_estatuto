@@ -1,5 +1,9 @@
 import json
+import os
 import re
+import shutil
+import tempfile
+import time
 from pathlib import Path
 
 import pymupdf
@@ -15,6 +19,29 @@ LITERAL_RE = re.compile(r"^([A-Z])\.$")
 # Encabezado sin número en su propio fragmento y lo que lo completa a su derecha.
 HEADING_WORD_RE = re.compile(r"^(Art[íi]culo|PAR[ÁA]GRAFO)$", re.I)
 HEADING_TAIL_RE = re.compile(r"^(\d+|TRANSITORIO)[.:]?$", re.I)
+
+# Límites del procesamiento. El PDF lo carga un administrador, pero un archivo anómalo (miles de
+# páginas, páginas de varios metros) no debe ocupar el servidor por minutos ni agotar su memoria.
+# El Estatuto vigente tiene 56 páginas de 14 x 21,6 cm.
+MAX_PAGINAS = 300
+MAX_LADO_PAGINA_PT = 1500  # puntos (1/72 de pulgada): unos 53 cm, más que un A3
+MAX_SEGUNDOS = 120  # el proxy de Tomcat espera 180 s
+
+
+class PdfFueraDeLimites(ValueError):
+    """El PDF excede un límite de procesamiento. El mensaje se muestra al administrador."""
+
+
+def revisar_limites(doc) -> None:
+    """Rechaza un PDF con demasiadas páginas o con páginas demasiado grandes."""
+    if doc.page_count > MAX_PAGINAS:
+        raise PdfFueraDeLimites(f"el PDF tiene {doc.page_count} páginas y el máximo es {MAX_PAGINAS}.")
+    for numero, page in enumerate(doc, start=1):
+        if max(page.rect.width, page.rect.height) > MAX_LADO_PAGINA_PT:
+            raise PdfFueraDeLimites(
+                f"la página {numero} mide {page.rect.width / 72 * 2.54:.0f} x {page.rect.height / 72 * 2.54:.0f} cm "
+                f"y el máximo por lado es {MAX_LADO_PAGINA_PT / 72 * 2.54:.0f} cm."
+            )
 
 
 def _clean(text: str) -> str:
@@ -433,58 +460,91 @@ def _build_items(doc, markers):
 
 
 def process_statute_pdf(
-    pdf_path: str | Path, json_output_path: str | Path, images_dir: str | Path, render_images: bool = True
+    pdf_path: str | Path,
+    json_output_path: str | Path,
+    images_dir: str | Path,
+    render_images: bool = True,
+    max_segundos: float | None = MAX_SEGUNDOS,
 ):
     """Genera la estructura (JSON) y las imágenes de página del Estatuto.
 
     Con render_images=False solo se regenera el JSON y se conservan las imágenes: sirve cuando
     cambia el parser pero no el PDF (las imágenes no dependen del parser).
+
+    Todo se genera aparte y solo al terminar reemplaza la estructura y las imágenes vigentes: si el
+    PDF excede los límites (PdfFueraDeLimites), tarda más de max_segundos o falla, el Estatuto
+    vigente queda como estaba.
     """
     pdf_path = Path(pdf_path)
     json_path = Path(json_output_path)
     images_path = Path(images_dir)
-    if render_images:
-        images_path.mkdir(parents=True, exist_ok=True)
-        for old in images_path.glob("page_*.png"):
-            old.unlink(missing_ok=True)
+    inicio = time.monotonic()
 
-    doc = pymupdf.open(pdf_path)
-    markers = _build_markers(doc)
-    items = _build_items(doc, markers)
+    def revisar_tiempo():
+        if max_segundos is not None and time.monotonic() - inicio > max_segundos:
+            raise PdfFueraDeLimites(f"el procesamiento superó {max_segundos:.0f} segundos.")
 
-    pages = []
-    zoom = 1.25
-    matrix = pymupdf.Matrix(zoom, zoom)
-    # Pages 1-3 are cover / table of contents. The interactive viewer starts at page 4.
-    for page_index in range(3, doc.page_count):
-        page = doc[page_index]
-        image_name = f"page_{page_index + 1:03d}.png"
-        if render_images:
-            pix = page.get_pixmap(matrix=matrix, alpha=False)
-            pix.save(str(images_path / image_name))
-        pages.append({
-            "number": page_index + 1,
-            "width": int(round(page.rect.width * zoom)),
-            "height": int(round(page.rect.height * zoom)),
-            "pdf_width": float(page.rect.width),
-            "pdf_height": float(page.rect.height),
-            "image": f"generated/pages/{image_name}",
+    nuevas: Path | None = None
+    json_temporal: Path | None = None
+    try:
+        with pymupdf.open(pdf_path) as doc:
+            revisar_limites(doc)
+            markers = _build_markers(doc)
+            items = _build_items(doc, markers)
+            revisar_tiempo()
+
+            if render_images:
+                images_path.mkdir(parents=True, exist_ok=True)
+                nuevas = Path(tempfile.mkdtemp(prefix=".nuevas-", dir=images_path))
+            pages = []
+            zoom = 1.25
+            matrix = pymupdf.Matrix(zoom, zoom)
+            # Pages 1-3 are cover / table of contents. The interactive viewer starts at page 4.
+            for page_index in range(3, doc.page_count):
+                page = doc[page_index]
+                image_name = f"page_{page_index + 1:03d}.png"
+                if nuevas is not None:
+                    pix = page.get_pixmap(matrix=matrix, alpha=False)
+                    pix.save(str(nuevas / image_name))
+                    revisar_tiempo()
+                pages.append({
+                    "number": page_index + 1,
+                    "width": int(round(page.rect.width * zoom)),
+                    "height": int(round(page.rect.height * zoom)),
+                    "pdf_width": float(page.rect.width),
+                    "pdf_height": float(page.rect.height),
+                    "image": f"generated/pages/{image_name}",
+                })
+
+        article_count = len({
+            item["articulo"]
+            for item in items
+            if item["kind"] == "article" and item["articulo"]
         })
+        payload = {
+            "parser_version": PARSER_VERSION,
+            "pages": pages,
+            "items": items,
+            "article_count": article_count,
+        }
+        json_path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, nombre = tempfile.mkstemp(prefix=".nueva-", suffix=".json", dir=json_path.parent)
+        json_temporal = Path(nombre)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as fh:
+            json.dump(payload, fh, ensure_ascii=False, indent=2)
 
-    article_count = len({
-        item["articulo"]
-        for item in items
-        if item["kind"] == "article" and item["articulo"]
-    })
-    payload = {
-        "parser_version": PARSER_VERSION,
-        "pages": pages,
-        "items": items,
-        "article_count": article_count,
-    }
-    json_path.parent.mkdir(parents=True, exist_ok=True)
-    with json_path.open("w", encoding="utf-8") as fh:
-        json.dump(payload, fh, ensure_ascii=False, indent=2)
-
-    doc.close()
-    return payload
+        # Reemplazo: primero las imágenes (unos milisegundos) y al final la estructura, que es la
+        # que las enumera.
+        if nuevas is not None:
+            for old in images_path.glob("page_*.png"):
+                old.unlink(missing_ok=True)
+            for nueva in nuevas.glob("page_*.png"):
+                os.replace(nueva, images_path / nueva.name)
+        os.replace(json_temporal, json_path)
+        json_temporal = None
+        return payload
+    finally:
+        if nuevas is not None:
+            shutil.rmtree(nuevas, ignore_errors=True)
+        if json_temporal is not None:
+            json_temporal.unlink(missing_ok=True)
