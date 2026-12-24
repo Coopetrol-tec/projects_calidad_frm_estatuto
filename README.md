@@ -121,6 +121,10 @@ El proyecto incluye `data/estatuto.pdf` con su estructura (`data/estatuto_struct
 imágenes del visor. Al reemplazar el Estatuto desde el panel, la aplicación procesa el PDF de nuevo
 con PyMuPDF y conserva las propuestas y restricciones existentes sobre la nueva estructura.
 
+El PDF nuevo se procesa aparte. Solo reemplaza al vigente (PDF, estructura e imágenes) si termina
+bien. Se rechaza el PDF con más de 300 páginas, con páginas de más de unos 53 cm por lado o cuyo
+procesamiento tarde más de 120 segundos (`MAX_*` en `utils/statute_parser.py`).
+
 ## 6. Dependencias
 
 `requirements.txt` (aplicación) y `requirements-dev.txt` (pruebas y revisiones) declaran los rangos

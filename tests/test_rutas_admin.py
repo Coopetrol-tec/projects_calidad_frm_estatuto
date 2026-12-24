@@ -127,6 +127,40 @@ def test_un_archivo_invalido_no_reemplaza_el_estatuto(admin, estatuto_temporal, 
     assert list(estatuto_temporal.parent.glob("tmp*.pdf")) == []  # sin temporales huérfanos
 
 
+def _pdf(paginas):
+    import pymupdf
+
+    doc = pymupdf.open()
+    for _ in range(paginas):
+        doc.new_page()
+    return doc.tobytes()
+
+
+def test_un_pdf_fuera_de_limites_no_reemplaza_el_estatuto(app, admin, db, estatuto_temporal):
+    original, antes = estatuto_temporal.read_bytes(), version_vigente(db)
+    from utils.statute_parser import MAX_PAGINAS
+
+    html = subir_estatuto(admin, _pdf(MAX_PAGINAS + 1)).get_data(as_text=True)
+    assert "No se reemplazó el Estatuto: el PDF tiene 301 páginas y el máximo es 300." in html
+    assert estatuto_temporal.read_bytes() == original and version_vigente(db) == antes
+    assert list(estatuto_temporal.parent.glob("tmp*.pdf")) == []
+
+
+def test_si_el_procesamiento_falla_el_estatuto_queda_como_estaba(app, admin, db, estatuto_temporal, monkeypatch):
+    original, antes = estatuto_temporal.read_bytes(), version_vigente(db)
+    estructura = app.STATUTE_STRUCTURE.read_bytes()
+
+    def falla(*_args, **_kwargs):
+        raise RuntimeError("falla de prueba")
+
+    monkeypatch.setattr(app, "process_statute_pdf", falla)
+    html = subir_estatuto(admin, original + b"\n% otra\n").get_data(as_text=True)
+    assert "No se reemplazó el Estatuto: no fue posible procesar el PDF." in html
+    assert estatuto_temporal.read_bytes() == original and version_vigente(db) == antes
+    assert app.STATUTE_STRUCTURE.read_bytes() == estructura
+    assert list(estatuto_temporal.parent.glob("tmp*.pdf")) == []
+
+
 def test_cargar_el_estatuto_lo_procesa_y_registra_la_version(app, admin, db, estatuto_temporal):
     contenido = estatuto_temporal.read_bytes() + b"\n% copia de prueba\n"  # otra huella: versión nueva
     estatuto_temporal.unlink()

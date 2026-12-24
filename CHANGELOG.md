@@ -22,6 +22,14 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 - El bloque CSS de la confirmación final estaba definido dos veces; queda uno, con los valores que
   ya se aplicaban.
 - `docs/ARQUITECTURA.md` incluye las convenciones de código (idioma y nombres) para el código nuevo.
+- **Carga del Estatuto**:
+  - el PDF nuevo se procesa aparte y solo reemplaza al vigente (PDF, estructura e imágenes) si
+    termina bien. Antes se reemplazaba primero, y si el procesamiento fallaba quedaba un PDF sin
+    estructura;
+  - se rechaza un PDF con más de 300 páginas, con páginas de más de unos 53 cm por lado o cuyo
+    procesamiento supere 120 segundos. El Estatuto vigente tiene 56 páginas.
+- `defusedxml` en las dependencias: `openpyxl` lo usa para leer de forma segura los Excel de la
+  base de asociados.
 
 ## 1.5.0 — 2026-12-24
 
