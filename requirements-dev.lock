@@ -1054,12 +1054,6 @@ psycopg-binary==3.3.11 ; implementation_name != 'pypy' \
     # via
     #   -c requirements.lock
     #   psycopg
-psycopg-pool==3.3.4 \
-    --hash=sha256:be97c68ac0bf7c9eb95cd9640a5844e0eff3c5151df8805894d8873f30a8cecd \
-    --hash=sha256:ef1db57fb80c10f7a9bd378fc076a528daf16c1bc6175ca2dedf938ccf05b01f
-    # via
-    #   -c requirements.lock
-    #   -r requirements.txt
 py-serializable==2.2.0 \
     --hash=sha256:2cce775abc5aac12115f9ff572a145c7276d04a770090334bd4e51ed9c782415 \
     --hash=sha256:8e4fa02e8de819c0488ccdb69c2d3109274adcf224c02357fd8729cb12727aab
@@ -1314,7 +1308,6 @@ typing-extensions==4.16.0 \
     #   cyclonedx-python-lib
     #   mypy
     #   psycopg
-    #   psycopg-pool
 tzdata==2026.6 ; sys_platform == 'win32' \
     --hash=sha256:0a10eec6e13ef16b627fabed9a5f2ba61a62b1c67f327305f4e7e412a70b4aec \
     --hash=sha256:85d2cd9c09f81f0bb29db27759fc83af4f1e620efb814f8c5bf8b4cc4feece6d

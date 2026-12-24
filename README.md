@@ -142,9 +142,11 @@ templates/, static/     vistas, estilos y JavaScript
 data/                   Estatuto incluido (PDF y estructura)
 plantillas/             ejemplo de base de asociados
 deploy/                 scripts de despliegue, respaldo y runners
+deploy/tomcat/          proxy de Tomcat de cada instancia (.war)
 tests/, tests_pg/       pruebas automáticas (SQLite y PostgreSQL)
 tests_e2e/              recorridos en el navegador con revisión de accesibilidad
-Dockerfile*, docker-compose*.yml   imágenes Linux/Windows y Compose de QA
+Dockerfile*             imágenes de QA (Linux) y de producción (Windows)
+docker-compose.qa.yml   QA: aplicación y PostgreSQL
 ```
 
 ### Cambios en la base de datos

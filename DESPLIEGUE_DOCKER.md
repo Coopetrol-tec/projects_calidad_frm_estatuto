@@ -213,19 +213,9 @@ queda en la tabla `notifications`; un fallo de correo nunca impide finalizar el 
 
 ## Anexo: variantes no vigentes
 
-Se conservan como referencia; **no** describen cómo está desplegado hoy.
-
-### Contenedores Linux con nginx (`docker-compose.yml`)
-
-Variante con `proxy` (nginx con TLS, configuración en `nginx/`), `app` (Gunicorn) y `db`
-(PostgreSQL) en un mismo Compose. Requiere Docker con contenedores Linux (WSL2 o una VM Linux),
-el certificado en `certs/fullchain.pem` y `certs/privkey.pem`, y un `.env.production` con
-`POSTGRES_PASSWORD` igual a la clave de `DATABASE_URL` (host `db`). Se levanta con
-`docker compose build && docker compose up -d`.
-
-Con IIS en lugar de nginx: publicar `app` en `127.0.0.1:8000` y crear en IIS (URL Rewrite + ARR)
-una regla que reenvíe `estatutos/(.*)` a `http://127.0.0.1:8000/estatutos/{R:1}`, conservando el
-host y con el encabezado `X-Forwarded-Proto: https`.
+Siguen disponibles en los scripts; **no** describen cómo está desplegado hoy. Las configuraciones
+de otras arquitecturas (Linux con nginx en `docker-compose.yml`, Windows con SQLite en
+`docker-compose.windows.yml`) se retiraron en 1.6.0: siguen en el historial de git hasta la 1.5.0.
 
 ### QA en Windows
 

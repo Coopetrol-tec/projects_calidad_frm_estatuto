@@ -4,6 +4,18 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 `coopetrol/estatutos:X.Y.Z`. Para volver a una versión anterior ver
 "Volver a una versión anterior" en `DESPLIEGUE_DOCKER.md`.
 
+## Sin publicar
+
+- Se retiraron archivos sin uso:
+  - `seguridad.py`, un script de parcheo de un servidor anterior;
+  - la dependencia `psycopg-pool`;
+  - las configuraciones de otras arquitecturas: `docker-compose.yml` con `nginx/`, y
+    `docker-compose.windows.yml` con `.env.production.windows.example`;
+  - las carpetas expandidas de `deploy/tomcat`, que repetían el contenido de los `.war`.
+
+  Los `.war` no cambian. `deploy/tomcat/README.md` describe su contenido y
+  `tests/test_proxy_tomcat.py` lo comprueba en el CI.
+
 ## 1.5.0 — 2026-12-24
 
 **Al desplegar:**

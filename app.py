@@ -156,7 +156,7 @@ except OSError:
     APP_VERSION = "desconocida"
 audit_log.info("Iniciando aplicación versión=%s", APP_VERSION)
 
-# Detrás de un proxy inverso (nginx/IIS) se respetan X-Forwarded-For/Proto/Host/Port.
+# Detrás de un proxy inverso (Tomcat en producción) se respetan X-Forwarded-For/Proto/Host/Port.
 if _env_flag("BEHIND_PROXY", False):
     app.wsgi_app = ProxyFix(app.wsgi_app,  # type: ignore[method-assign]
                             x_for=1, x_proto=1, x_host=1, x_port=1)

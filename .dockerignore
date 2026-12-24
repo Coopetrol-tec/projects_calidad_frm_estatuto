@@ -16,17 +16,10 @@ __pycache__
 instance/*.db
 data/versiones
 
-# Scripts de parcheo del servidor anterior
-ajuste.py
-seguridad.py
-
 # Archivos de despliegue
 certs
-nginx
-docker-compose.yml
 Dockerfile
 Dockerfile.windows
-docker-compose.windows.yml
 docker-compose.qa.yml
 .dockerignore
 *.md
