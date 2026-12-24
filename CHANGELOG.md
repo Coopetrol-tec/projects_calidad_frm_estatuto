@@ -43,6 +43,13 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 - **Pruebas en el navegador** (`tests_e2e`, Playwright): los recorridos del asociado, la Comisión y
   el Administrador, con revisión de accesibilidad (axe-core, WCAG 2.1 A y AA) en cada pantalla. Los
   despliegues esperan a que pasen.
+- **Contenedor de producción sin privilegios**: la imagen de Windows corre como `ContainerUser` en
+  lugar de `ContainerAdministrator`. `actualizar.ps1` da a ese usuario permiso sobre los volúmenes
+  existentes antes de arrancar (también al revertir, sin afectar a las versiones anteriores).
+- **Límites de recursos**: en producción, cada contenedor tiene hasta 2 GB de memoria y 2 CPU; en QA,
+  la aplicación 1 GB, 2 CPU y 256 procesos, y PostgreSQL 1 GB, 1 CPU y 200 procesos.
+- El CI construye y prueba la imagen de Windows en Windows Server 2025 (usuario, permisos de
+  volúmenes anteriores, límites y healthcheck); el despliegue a producción espera esa prueba.
 - Accesibilidad: el enlace a la política de datos se distingue sin depender del color, y suben de
   contraste el paso pendiente del asistente, los textos de las tarjetas del tablero y el botón
   «Aceptar» al finalizar el registro.

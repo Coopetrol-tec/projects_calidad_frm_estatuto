@@ -17,6 +17,10 @@ services:
     restart: unless-stopped
     logging: *logging
     env_file: .env.qa
+    # Límites: un pico de un contenedor no agota el servidor, que aloja otros sistemas.
+    mem_limit: 1g
+    cpus: 1
+    pids_limit: 200
     environment:
       TZ: America/Bogota
     volumes:
@@ -35,6 +39,9 @@ services:
     restart: unless-stopped
     logging: *logging
     env_file: .env.qa
+    mem_limit: 1g
+    cpus: 2
+    pids_limit: 256
     environment:
       # QA se publica directo en el puerto 8546, sin proxy delante: si la app confiara en
       # X-Forwarded-For, cualquier cliente podría falsear su IP y eludir los límites de intentos.

@@ -10,7 +10,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 `
     PIP_NO_CACHE_DIR=1 `
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
-# PyMuPDF necesita el Visual C++ Runtime, que Windows Server Core no incluye.
+# PyMuPDF necesita el Visual C++ Runtime, que Windows Server Core no incluye. El enlace siempre
+# entrega la versión vigente, así que no se fija un hash: se exige la firma Authenticode de Microsoft.
 RUN Invoke-WebRequest https://aka.ms/vs/17/release/vc_redist.x64.exe -OutFile C:\vc_redist.x64.exe -UseBasicParsing; `
     $firma = Get-AuthenticodeSignature C:\vc_redist.x64.exe; `
     if ($firma.Status -ne 'Valid' -or $firma.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { throw 'vc_redist.x64.exe no tiene una firma válida de Microsoft' }; `
@@ -34,6 +35,16 @@ RUN New-Item -ItemType Directory -Force C:\app\seed\data, C:\app\seed\pages | Ou
     Get-ChildItem C:\app\static\generated\pages | Move-Item -Destination C:\app\seed\pages; `
     New-Item -ItemType Directory -Force C:\app\instance | Out-Null; `
     Get-ChildItem C:\app\instance | Remove-Item -Recurse -Force
+
+# La aplicación corre como ContainerUser, sin privilegios de administrador: solo puede escribir en
+# las carpetas de datos. En el servidor esas carpetas son volúmenes, y deploy\actualizar.ps1 les
+# da el mismo permiso antes de arrancar el contenedor (los creados por versiones anteriores solo
+# los modificaba ContainerAdministrator).
+RUN foreach ($d in 'C:\app\data', 'C:\app\static\generated\pages', 'C:\app\instance') { `
+        icacls $d /grant 'ContainerUser:(OI)(CI)M' /Q | Out-Null; `
+        if ($LASTEXITCODE -ne 0) { throw ('icacls falló en ' + $d) } `
+    }
+USER ContainerUser
 
 ENV APP_ENV=production `
     URL_PREFIX=/estatutos `

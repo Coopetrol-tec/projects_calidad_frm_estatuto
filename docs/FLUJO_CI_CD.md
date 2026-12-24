@@ -48,10 +48,16 @@ El job **Pruebas** (obligatorio para fusionar en `develop` y en `main`) comprueb
 | Pruebas con PostgreSQL | falla un flujo contra PostgreSQL 16 (servicio del job) |
 
 El job **Extremo a extremo y accesibilidad** corre en paralelo: levanta la aplicación y recorre en
-Chromium los flujos del asociado (validar, proponer, finalizar), de la Comisión (buscar y decidir) y
+Google Chrome los flujos del asociado (validar, proponer, finalizar), de la Comisión (buscar y decidir) y
 del Administrador (cargar la base, exportar el Excel, crear un usuario). En cada pantalla axe-core
 revisa WCAG 2.1 A y AA y el job falla ante un hallazgo grave o crítico. Los despliegues a QA y a
 producción esperan a los dos jobs.
+
+El job **Imagen de Windows sin privilegios** (runner `windows-2025`) construye `Dockerfile.windows`
+y ejecuta `tests/probar-imagen-windows.ps1`: la aplicación corre como `ContainerUser`, puede usar
+volúmenes creados por una versión anterior después de `Set-PermisosVolumenes`, arranca con los
+límites de recursos y pasa el healthcheck. Tarda varios minutos; no frena a QA (imagen de Linux),
+pero el despliegue a producción lo espera.
 
 ## Dependencias
 

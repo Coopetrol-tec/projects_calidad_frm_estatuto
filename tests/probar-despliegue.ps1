@@ -112,6 +112,23 @@ $ipPropia = [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()
 if ($ipPropia) { Ok (Test-DireccionLocal $ipPropia.ToString()) "local: IP de una interfaz propia ($ipPropia)" }
 Ok (-not (Test-DireccionLocal "203.0.113.10") -and -not (Test-DireccionLocal "db.example.org")) "local: dirección ajena no es local"
 
+# --- Contenedor de Windows (actualizar.ps1) --------------------------------------------------
+# «docker» se reemplaza por una función que registra la llamada: se prueba el comando exacto.
+$limites = Get-LimitesContenedor
+Ok ($limites[0] -eq "--memory" -and $limites[1] -eq "2g" -and $limites[2] -eq "--cpus" -and
+    [int]$limites[3] -ge 1 -and [int]$limites[3] -le 2) "límites: $($limites -join ' ')"
+function docker { $script:llamada = $args; $global:LASTEXITCODE = $script:codigoDocker }
+$vols = @("-v", "est_data:C:\app\data", "-v", "est_pages:C:\app\static\generated\pages")
+$script:codigoDocker = 0
+$ok = Set-PermisosVolumenes "coopetrol/estatutos:windows-1.5.0" $vols
+$esperado = @("run", "--rm", "--isolation", "process", "--user", "ContainerAdministrator") + $vols + @(
+    "coopetrol/estatutos:windows-1.5.0", "cmd", "/c",
+    "icacls C:\app\data /grant ContainerUser:(OI)(CI)M /Q && icacls C:\app\static\generated\pages /grant ContainerUser:(OI)(CI)M /Q")
+Ok ($ok -eq $true -and ($script:llamada -join "|") -eq ($esperado -join "|")) "permisos de volúmenes: comando como ContainerAdministrator"
+$script:codigoDocker = 1
+Ok ((Set-PermisosVolumenes "img" $vols) -eq $false) "permisos de volúmenes: informa la falla"
+Remove-Item Function:\docker
+
 Remove-Item $tmp -Recurse -Force
 Write-Host "Fallos: $script:fallos"
 exit $script:fallos

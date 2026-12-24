@@ -1,5 +1,5 @@
-﻿# Funciones compartidas por actualizar.ps1, respaldo-diario.ps1, restaurar-respaldo.ps1 y
-# probar-restauracion.ps1.
+﻿# Funciones compartidas por actualizar.ps1, respaldo-diario.ps1, restaurar-respaldo.ps1,
+# probar-restauracion.ps1 y las pruebas de tests\.
 # Solo define funciones: se carga con ". $PSScriptRoot\respaldo-comun.ps1".
 #
 # Formato de un respaldo cifrado (.dump.enc):
@@ -179,6 +179,30 @@ function Unprotect-Respaldo([string]$Entrada, [string]$Salida, [string]$Secreto)
         if ($flujoSalida) { $flujoSalida.Dispose() }
         if ($descifrador) { $descifrador.Dispose() }
         $flujoEntrada.Dispose(); $aes.Dispose()
+    }
+}
+
+# Límites de recursos de cada contenedor de la aplicación: un pico (p. ej. al procesar un Estatuto
+# nuevo) no agota el servidor, que comparte con PostgreSQL, Tomcat y el otro entorno.
+function Get-LimitesContenedor {
+    $cpus = [Math]::Min(2, [Environment]::ProcessorCount)
+    return @("--memory", "2g", "--cpus", "$cpus")
+}
+
+# Desde 1.5.0 la imagen corre como ContainerUser, sin privilegios de administrador. Un volumen
+# nuevo, o uno creado por una versión anterior, solo lo modifica ContainerAdministrator: se le da a
+# ContainerUser permiso de modificación heredable. Es idempotente y una imagen anterior (que corre
+# como administrador) funciona igual, así que también sirve al revertir.
+# $Volumenes: los argumentos "-v volumen:carpeta" de docker run. Devuelve $true si lo logró.
+function Set-PermisosVolumenes([string]$Imagen, [string[]]$Volumenes) {
+    $carpetas = foreach ($v in $Volumenes) { if ($v -ne "-v") { $v.Substring($v.IndexOf(":") + 1) } }
+    $comando = ($carpetas | ForEach-Object { "icacls $_ /grant ContainerUser:(OI)(CI)M /Q" }) -join " && "
+    $previo = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    try {
+        docker run --rm --isolation process --user ContainerAdministrator @Volumenes $Imagen cmd /c $comando | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    } finally {
+        $ErrorActionPreference = $previo
     }
 }
 

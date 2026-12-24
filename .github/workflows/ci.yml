@@ -2,8 +2,8 @@
 #
 #   develop ── push ──► Pruebas + E2E ──► Desplegar en QA            (runner self-hosted del servidor QA)
 #   main ◄── PR desde develop (solo lo fusiona Coopetrol-tec)
-#   main ──── push ──► Pruebas + E2E ──► Desplegar en producción     (espera aprobación en el entorno
-#                                         └─► Publicar tag vX.Y.Z      "produccion"; runner Windows)
+#   main ──── push ──► Pruebas + E2E + Imagen Windows ──► Desplegar en producción  (espera aprobación
+#                                         └─► Publicar tag vX.Y.Z      en "produccion"; runner Windows)
 #
 # Ver docs/FLUJO_CI_CD.md para la configuración de GitHub y de los runners.
 name: CI/CD
@@ -134,14 +134,29 @@ jobs:
       - name: Instalar dependencias
         run: pip install --require-hashes -r requirements-dev.lock
 
-      # La versión de Chromium la fija el paquete playwright del .lock.
-      - name: Instalar Chromium
-        run: python -m playwright install --with-deps chromium
-
       # Asociado, Comisión y Administrador en el navegador; axe-core revisa cada pantalla
-      # (WCAG 2.1 A y AA) y falla ante hallazgos graves o críticos.
+      # (WCAG 2.1 A y AA) y falla ante hallazgos graves o críticos. Usa el Google Chrome que trae
+      # el runner: sin descargar navegadores ni paquetes del sistema.
       - name: Recorridos en el navegador
-        run: python -m pytest -q -rA tests_e2e
+        run: python -m pytest -q -rA tests_e2e --browser-channel chrome
+
+  imagen-windows:
+    name: Imagen de Windows sin privilegios
+    # La imagen de producción, construida y probada como la despliega deploy\actualizar.ps1. No
+    # frena el despliegue a QA (que usa la imagen de Linux), pero sí el de producción.
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Construir la imagen
+        run: docker build -f Dockerfile.windows -t estatutos:prueba .
+
+      # ContainerUser, volúmenes de una versión anterior, límites de recursos y healthcheck.
+      - name: Probar la imagen
+        shell: powershell
+        run: .\tests\probar-imagen-windows.ps1 -Imagen estatutos:prueba
 
   version:
     name: Versión nueva
@@ -197,7 +212,7 @@ jobs:
 
   desplegar-produccion:
     name: Desplegar en producción
-    needs: [pruebas, e2e]
+    needs: [pruebas, e2e, imagen-windows]
     # CICD_PRODUCCION_ACTIVO=true se define SOLO después de exigir aprobación en el entorno.
     if: vars.CICD_PRODUCCION_ACTIVO == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Coopetrol-tec/projects_calidad_frm_estatuto'
     runs-on: [self-hosted, windows, estatutos-prod]
