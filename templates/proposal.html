@@ -107,7 +107,7 @@
         <label class="field">
           <span>¿Qué cambio desea realizar? *</span>
           <textarea name="propuesta" id="propuestaTexto" rows="8" minlength="10" maxlength="10000" required placeholder="Describa el texto que propone modificar, adicionar o eliminar.">{{ form.get('propuesta', '') }}</textarea>
-<!-- CAMPOS_PROPUESTA_V8 -->
+<!-- Justificación y modalidad de la propuesta -->
 <div class="field proposal-extra-field">
   <label for="justificacion">Justificación de la propuesta *</label>
   <textarea
@@ -150,7 +150,7 @@
         </div>
       </form>
 
-<!-- CONFIRMACION_FINAL_V8 -->
+<!-- Confirmación antes de finalizar el registro -->
 <div id="finalizarConfirmacionModal" class="finish-confirm-overlay" hidden>
   <div
     class="finish-confirm-card"
@@ -206,5 +206,5 @@ window.STATUTE_INITIAL = {{ {
   'referencia_texto': form.get('referencia_texto', '')
 }|tojson }};
 </script>
-<script src="{{ url_for('static', filename='js/proposal.js') }}?v=8"></script>
+<script src="{{ url_for('static', filename='js/proposal.js') }}"></script>
 {% endblock %}

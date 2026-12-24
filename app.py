@@ -36,7 +36,7 @@ from flask import (
 from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Font, PatternFill
 from werkzeug.middleware.proxy_fix import ProxyFix
-from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash, safe_join
 from werkzeug.utils import secure_filename
 
 import migraciones
@@ -357,6 +357,21 @@ def inject_globals():
         "ROL_ADMIN": ROL_ADMIN,
         "ESTADOS": ESTADOS,
     }
+
+
+@app.url_defaults
+def version_de_estaticos(endpoint, values):
+    """url_for('static', ...) agrega ?v=<fecha de modificación del archivo>.
+
+    El navegador conserva en caché CSS, JS e imágenes, y pide el archivo de nuevo cuando cambia
+    (al desplegar una versión), sin poner números de versión a mano en las plantillas ni en el
+    nombre. La carpeta (filename='') queda sin versión: el JavaScript le agrega rutas.
+    """
+    if endpoint != "static" or not values.get("filename") or "v" in values:
+        return
+    ruta = safe_join(str(app.static_folder), values["filename"])
+    if ruta and os.path.isfile(ruta):
+        values["v"] = int(os.path.getmtime(ruta))
 
 
 def normalize_cedula(value) -> str:

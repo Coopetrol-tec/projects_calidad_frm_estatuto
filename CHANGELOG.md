@@ -15,6 +15,13 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 
   Los `.war` no cambian. `deploy/tomcat/README.md` describe su contenido y
   `tests/test_proxy_tomcat.py` lo comprueba en el CI.
+- Archivos estáticos: la URL de CSS, JS e imágenes lleva `?v=` con la fecha de modificación del
+  archivo, así que el navegador pide la versión nueva después de cada despliegue. Se quitaron los
+  `?v=N` escritos a mano y la versión del nombre de `finalization_confirmation_v9.js` (ahora
+  `confirmacion_final.js`) y de sus identificadores.
+- El bloque CSS de la confirmación final estaba definido dos veces; queda uno, con los valores que
+  ya se aplicaban.
+- `docs/ARQUITECTURA.md` incluye las convenciones de código (idioma y nombres) para el código nuevo.
 
 ## 1.5.0 — 2026-12-24
 

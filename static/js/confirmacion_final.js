@@ -1,7 +1,10 @@
+// Después de "Finalizar registro", el servidor vuelve a la pantalla inicial: este script muestra
+// ahí la confirmación (#confirmacionFinalRegistro de base.html) si la finalización ocurrió hace
+// menos de un minuto en esta pestaña.
 (function () {
   "use strict";
 
-  const STORAGE_KEY = "estatuto_finalizacion_solicitada_v9";
+  const STORAGE_KEY = "estatuto_finalizacion_solicitada";
   const MAX_AGE_MS = 60000;
 
   function textoElemento(elemento) {
@@ -87,8 +90,8 @@
 
     sessionStorage.removeItem(STORAGE_KEY);
 
-    const modal = document.getElementById("confirmacionFinalRegistroV9");
-    const aceptar = document.getElementById("aceptarConfirmacionFinalV9");
+    const modal = document.getElementById("confirmacionFinalRegistro");
+    const aceptar = document.getElementById("aceptarConfirmacionFinal");
 
     if (!modal) return;
 
