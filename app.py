@@ -1,10 +1,8 @@
 import csv
 import hashlib
-import hmac
 import io
 import json
 import logging
-import math
 import os
 import re
 import secrets
@@ -40,6 +38,7 @@ import bd
 import fechas
 import migraciones
 import notificaciones
+from auditoria import audit_log, client_ip, registrar_accion
 from bd import execute, fetchall, fetchone
 from fechas import fecha_legible
 from propuestas import exportacion as exportacion_propuestas
@@ -48,6 +47,35 @@ from propuestas import repositorio as repositorio_propuestas
 from propuestas import servicio as servicio_propuestas
 from propuestas.panel import ESTADOS
 from propuestas.referencias import CAMPOS_REFERENCIA, clave_referencia, resolver_referencia
+from sesiones.asociado import (
+    cerrar_sesion_miembro,
+    exigir_miembro,
+    iniciar_sesion_miembro,
+    miembro_actual,
+    miembro_en_sesion,
+    registrar_propuesta_en_sesion,
+)
+from sesiones.limites import (
+    admin_correo_limiter,
+    admin_login_limiter,
+    member_cedula_limiter,
+    member_ip_limiter,
+    recuperacion_correo_limiter,
+    recuperacion_ip_limiter,
+    texto_espera,
+    token_ip_limiter,
+)
+from sesiones.panel import (
+    ROL_ADMIN,
+    ROL_COMISION,
+    ROLES,
+    admin_en_sesion,
+    admin_guard,
+    admin_landing,
+    current_admin,
+    iniciar_sesion_admin,
+)
+from sesiones.tokens import csrf_token, csrf_valido, hash_token
 from utils import claves_comunes
 from utils.statute_parser import PARSER_VERSION, PdfFueraDeLimites, process_statute_pdf, revisar_limites
 
@@ -154,7 +182,6 @@ if AUDIENCIA not in TEXTOS_AUDIENCIA:
 TEXTOS = TEXTOS_AUDIENCIA[AUDIENCIA]
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-audit_log = logging.getLogger("estatutos.auditoria")
 
 # Versión desplegada: permite saber qué está corriendo y a cuál volver si algo falla.
 try:
@@ -209,14 +236,6 @@ init_db()
 # -----------------------------------------------------------------------------
 # Utility helpers
 # -----------------------------------------------------------------------------
-def csrf_token():
-    token = session.get("_csrf_token")
-    if not token:
-        token = secrets.token_hex(24)
-        session["_csrf_token"] = token
-    return token
-
-
 # Los formularios públicos y del panel son pequeños: solo las cargas de la base y del Estatuto
 # necesitan hasta MAX_CONTENT_LENGTH. Se registra antes que csrf_protect, que lee el formulario.
 MAX_CUERPO_FORMULARIO = 512 * 1024
@@ -238,18 +257,16 @@ def cuerpo_demasiado_grande(_error):
 
 @app.before_request
 def csrf_protect():
-    if request.method == "POST":
-        expected = session.get("_csrf_token")
-        received = request.form.get("_csrf_token")
-        if not expected or not received or not secrets.compare_digest(expected, received):
-            # "Salir" con la sesión ya vencida (30 min) o cerrada en otra pestaña: el token ya no
-            # existe, pero el resultado pedido (quedar sin sesión) se cumple igual. Cerrar sesión
-            # sin token no expone nada, así que se completa en lugar de mostrar un error.
-            if request.endpoint in ("member_logout", "admin_logout"):
-                cerrar_sesion_miembro()
-                flash("Su sesión ya había finalizado.", "success")
-                return redirect(url_for("admin_login" if request.endpoint == "admin_logout" else "index"))
-            return "Solicitud inválida: token de seguridad no válido.", 400
+    if request.method != "POST" or csrf_valido(request.form.get("_csrf_token")):
+        return None
+    # "Salir" con la sesión ya vencida (30 min) o cerrada en otra pestaña: el token ya no
+    # existe, pero el resultado pedido (quedar sin sesión) se cumple igual. Cerrar sesión
+    # sin token no expone nada, así que se completa en lugar de mostrar un error.
+    if request.endpoint in ("member_logout", "admin_logout"):
+        cerrar_sesion_miembro()
+        flash("Su sesión ya había finalizado.", "success")
+        return redirect(url_for("admin_login" if request.endpoint == "admin_logout" else "index"))
+    return "Solicitud inválida: token de seguridad no válido.", 400
 
 
 def csp_nonce():
@@ -570,145 +587,9 @@ def version_vigente_id():
 app.add_template_filter(fecha_legible, "fecha")
 
 
-def _huella_sesion(password_hash: str) -> str:
-    """Cambia con la contraseña: al cambiarla, las sesiones abiertas con la anterior dejan de valer."""
-    return hashlib.sha256((password_hash or "").encode("utf-8")).hexdigest()[:32]
-
-
-def current_admin():
-    """Usuario del panel en sesión, leído de la base en cada petición.
-
-    Si lo desactivan, le cambian el rol o cambia su contraseña, el efecto es inmediato.
-    """
-    if "admin_user" in g:
-        return g.admin_user
-    user = None
-    uid = session.get("admin_uid")
-    if uid:
-        row = fetchone(
-            "SELECT id, nombre, correo, rol, activo, password_hash FROM admin_users WHERE id = ?",
-            (uid,),
-        )
-        huella = session.get("admin_auth") or ""
-        if (
-            row and int(row["activo"]) == 1 and row["password_hash"] and row["rol"] in ROLES
-            and secrets.compare_digest(huella, _huella_sesion(row["password_hash"]))
-        ):
-            user = {key: row[key] for key in ("id", "nombre", "correo", "rol")}
-        else:
-            session.pop("admin_uid", None)
-            session.pop("admin_auth", None)
-    g.admin_user = user
-    return user
-
-
-def admin_landing(rol: str) -> str:
-    """Primera pantalla de cada perfil: la Comisión solo trabaja en Propuestas."""
-    return url_for("admin_dashboard") if rol == ROL_ADMIN else url_for("admin_proposals")
-
-
-def admin_guard(*roles):
-    """None si el usuario en sesión tiene uno de los roles; si no, la redirección que corresponda.
-
-    Sin roles explícitos solo entra el Administrador.
-    """
-    user = current_admin()
-    if not user:
-        return redirect(url_for("admin_login"))
-    if user["rol"] not in (roles or (ROL_ADMIN,)):
-        audit_log.warning("Acceso denegado por rol usuario=%s rol=%s ruta=%s", user["id"], user["rol"], request.path)
-        flash("Su perfil no tiene acceso a esa sección.", "error")
-        return redirect(admin_landing(user["rol"]))
-    return None
-
-
-# Sesión del asociado guardada en la base: la cookie solo lleva un identificador aleatorio (sin
-# cédula, nombre ni fecha de expedición) y la sesión se puede cerrar desde el servidor.
-MIEMBRO_INACTIVIDAD = 30 * 60  # igual que la vida de la cookie
-MIEMBRO_DURACION_MAXIMA = 8 * 3600
-
-
-def iniciar_sesion_miembro(cedula: str):
-    sid = secrets.token_urlsafe(32)
-    ahora = time.time()
-    db = bd.conexion()
-    try:
-        bd.ejecutar_en(
-            db, "DELETE FROM member_sessions WHERE ultimo_uso < ? OR creada < ?",
-            (ahora - MIEMBRO_INACTIVIDAD, ahora - MIEMBRO_DURACION_MAXIMA),
-        )
-        bd.ejecutar_en(
-            db,
-            "INSERT INTO member_sessions (sid_hash, cedula, consent_at, proposal_ids, creada, ultimo_uso) "
-            "VALUES (?, ?, ?, '', ?, ?)",
-            (_hash_token(sid), cedula, fechas.ahora(), ahora, ahora),
-        )
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
-    # Sesión nueva al autenticarse (evita fijación de sesión).
-    session.clear()
-    session["member_sid"] = sid
-    session.permanent = True
-    g.pop("miembro", None)
-
-
-def miembro_actual():
-    """Asociado en sesión ({cedula, consent_at, proposal_ids, sid_hash}) o None."""
-    if "miembro" in g:
-        return g.miembro
-    miembro = None
-    sid = session.get("member_sid")
-    if isinstance(sid, str) and sid:
-        sid_hash = _hash_token(sid)
-        row = fetchone(
-            "SELECT cedula, consent_at, proposal_ids, creada, ultimo_uso FROM member_sessions WHERE sid_hash = ?",
-            (sid_hash,),
-        )
-        ahora = time.time()
-        if (
-            row and ahora - float(row["ultimo_uso"]) <= MIEMBRO_INACTIVIDAD
-            and ahora - float(row["creada"]) <= MIEMBRO_DURACION_MAXIMA
-        ):
-            miembro = {
-                "sid_hash": sid_hash,
-                "cedula": row["cedula"],
-                "consent_at": row["consent_at"],
-                "proposal_ids": [int(i) for i in (row["proposal_ids"] or "").split(",") if i.isdigit()][-100:],
-            }
-            if ahora - float(row["ultimo_uso"]) > 60:
-                execute("UPDATE member_sessions SET ultimo_uso = ? WHERE sid_hash = ?", (ahora, sid_hash))
-        else:
-            if row:
-                execute("DELETE FROM member_sessions WHERE sid_hash = ?", (sid_hash,))
-            session.pop("member_sid", None)
-    g.miembro = miembro
-    return miembro
-
-
-def registrar_propuesta_en_sesion(miembro, proposal_id: int):
-    """Propuestas de esta sesión: se confirman en un solo correo al finalizar."""
-    execute(
-        "UPDATE member_sessions SET proposal_ids = CASE WHEN proposal_ids = '' THEN ? "
-        "ELSE proposal_ids || ',' || ? END WHERE sid_hash = ?",
-        (str(int(proposal_id)), str(int(proposal_id)), miembro["sid_hash"]),
-    )
-
-
-def cerrar_sesion_miembro():
-    sid = session.get("member_sid")
-    if isinstance(sid, str) and sid:
-        execute("DELETE FROM member_sessions WHERE sid_hash = ?", (_hash_token(sid),))
-    g.pop("miembro", None)
-    session.clear()
-
-
 def member_guard():
-    if not miembro_actual():
-        flash(f"Primero valide su condición de {TEXTOS['persona']}.", "warning")
-        return redirect(url_for("index"))
-    return None
+    """None si hay un asociado en sesión; si no, la redirección a la página de validación."""
+    return exigir_miembro(TEXTOS["persona"])
 
 
 CLAVE_MIN = 10
@@ -739,10 +620,6 @@ def validar_clave(clave: str, confirmacion: str, correo: str = "") -> list:
     return errores
 
 
-def _hash_token(token: str) -> str:
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
-
-
 def emitir_token_clave(user_id, motivo: str) -> str:
     """Enlace nuevo de un solo uso, válido por TOKEN_VIGENCIA.
 
@@ -755,7 +632,7 @@ def emitir_token_clave(user_id, motivo: str) -> str:
         "INSERT INTO admin_password_tokens (user_id, token_hash, motivo, expires_at, created_at) "
         "VALUES (?, ?, ?, ?, ?)",
         (
-            user_id, _hash_token(token), motivo,
+            user_id, hash_token(token), motivo,
             (ahora + TOKEN_VIGENCIA).isoformat(timespec="seconds"), ahora.isoformat(timespec="seconds"),
         ),
     )
@@ -781,7 +658,7 @@ def _token_si_vigente(row):
 def token_vigente(token: str):
     if not token or len(token) > 100:
         return None
-    return _token_si_vigente(fetchone(_CONSULTA_ENLACE.format(condicion="t.token_hash = ?"), (_hash_token(token),)))
+    return _token_si_vigente(fetchone(_CONSULTA_ENLACE.format(condicion="t.token_hash = ?"), (hash_token(token),)))
 
 
 def token_vigente_por_id(token_id):
@@ -841,130 +718,6 @@ def enviar_enlace_clave(user, motivo: str) -> str:
     notificaciones.enviar_en_segundo_plano(mensaje, _registrar_envio_acceso(user["id"], motivo))
     audit_log.info("Enlace de acceso emitido usuario=%s motivo=%s", user["id"], motivo)
     return ""
-
-
-class AttemptLimiter:
-    """Límite de intentos fallidos por clave (IP, correo, cédula), guardado en la base.
-
-    Lo comparten todos los workers y sobrevive a reinicios y despliegues. Al llegar a
-    max_attempts fallos dentro de la ventana la clave queda bloqueada; cada bloqueo seguido
-    dura el doble que el anterior, hasta max_block_seconds, y la cuenta de bloqueos vuelve a
-    empezar tras un día sin bloqueos. La tabla no guarda la IP, el correo ni la cédula: solo
-    un HMAC con SECRET_KEY.
-    """
-
-    CALMA = 24 * 3600          # sin bloqueos durante este tiempo, la espera vuelve a la mínima
-    CONSERVAR = 2 * 24 * 3600  # filas sin actividad que se pueden borrar
-
-    def __init__(self, ambito: str, max_attempts: int, window_seconds: int, max_block_seconds: int = 0):
-        self.ambito = ambito
-        self.max_attempts = max_attempts
-        self.window = window_seconds
-        self.max_block = max(window_seconds, max_block_seconds)
-
-    def _clave(self, key) -> str:
-        mensaje = f"{self.ambito}:{key}".encode()
-        return hmac.new(app.config["SECRET_KEY"].encode("utf-8"), mensaje, hashlib.sha256).hexdigest()
-
-    def remaining(self, key) -> int:
-        """Segundos que faltan para desbloquear la clave (0 si no está bloqueada)."""
-        row = fetchone(
-            "SELECT bloqueado_hasta FROM limites_intentos WHERE ambito = ? AND clave = ?",
-            (self.ambito, self._clave(key)),
-        )
-        restante = float(row["bloqueado_hasta"]) - time.time() if row else 0
-        return math.ceil(restante) if restante > 0 else 0
-
-    def is_blocked(self, key) -> bool:
-        return self.remaining(key) > 0
-
-    def register_failure(self, key) -> int:
-        """Cuenta un fallo; devuelve los segundos de bloqueo si este fallo bloqueó la clave."""
-        clave = self._clave(key)
-        ahora = time.time()
-        db = bd.conexion()
-        try:
-            # Un fallo fuera de la ventana abre una ventana nueva.
-            bd.ejecutar_en(
-                db,
-                """
-                INSERT INTO limites_intentos
-                    (ambito, clave, fallos, ventana_inicio, bloqueos, bloqueado_hasta, actualizado)
-                VALUES (?, ?, 1, ?, 0, 0, ?)
-                ON CONFLICT (ambito, clave) DO UPDATE SET
-                    fallos = CASE WHEN ? - limites_intentos.ventana_inicio > ? THEN 1
-                                  ELSE limites_intentos.fallos + 1 END,
-                    ventana_inicio = CASE WHEN ? - limites_intentos.ventana_inicio > ? THEN ?
-                                          ELSE limites_intentos.ventana_inicio END,
-                    actualizado = ?
-                """,
-                (self.ambito, clave, ahora, ahora, ahora, self.window, ahora, self.window, ahora, ahora),
-            )
-            # La fila queda bloqueada hasta el commit: dos workers no pueden contar el mismo bloqueo.
-            bloquea = bd.ejecutar_en(
-                db,
-                """
-                UPDATE limites_intentos
-                SET bloqueos = CASE WHEN ? - bloqueado_hasta > ? THEN 1 ELSE bloqueos + 1 END,
-                    fallos = 0, ventana_inicio = ?
-                WHERE ambito = ? AND clave = ? AND fallos >= ?
-                """,
-                (ahora, self.CALMA, ahora, self.ambito, clave, self.max_attempts),
-            ).rowcount == 1
-            espera = 0
-            if bloquea:
-                row = bd.ejecutar_en(
-                    db, "SELECT bloqueos FROM limites_intentos WHERE ambito = ? AND clave = ?", (self.ambito, clave),
-                ).fetchone()
-                seguidos = max(1, min(int(row["bloqueos"]), 30))
-                espera = min(self.window * 2 ** (seguidos - 1), self.max_block)
-                bd.ejecutar_en(
-                    db, "UPDATE limites_intentos SET bloqueado_hasta = ? WHERE ambito = ? AND clave = ?",
-                    (ahora + espera, self.ambito, clave),
-                )
-            if secrets.randbelow(100) == 0:  # limpieza ocasional de claves sin actividad
-                bd.ejecutar_en(
-                    db, "DELETE FROM limites_intentos WHERE actualizado < ? AND bloqueado_hasta < ?",
-                    (ahora - self.CONSERVAR, ahora - self.CALMA),
-                )
-            db.commit()
-        except Exception:
-            db.rollback()
-            raise
-        return espera
-
-    def reset(self, key):
-        execute("DELETE FROM limites_intentos WHERE ambito = ? AND clave = ?", (self.ambito, self._clave(key)))
-
-
-def texto_espera(segundos: int) -> str:
-    """"15 minutos", "1 hora y 5 minutos"... para los mensajes de bloqueo."""
-    minutos = max(1, math.ceil(segundos / 60))
-    if minutos < 60:
-        return "1 minuto" if minutos == 1 else f"{minutos} minutos"
-    horas, resto = divmod(minutos, 60)
-    texto = "1 hora" if horas == 1 else f"{horas} horas"
-    if resto:
-        texto += " y 1 minuto" if resto == 1 else f" y {resto} minutos"
-    return texto
-
-
-# Varias personas del panel pueden salir por la misma IP: el límite fuerte es por correo.
-# El bloqueo por correo crece poco (máximo 1 hora) porque un tercero lo puede provocar; quien
-# es dueño de la cuenta lo levanta al definir la contraseña con el enlace de recuperación.
-admin_login_limiter = AttemptLimiter("admin_ip", 20, 15 * 60, max_block_seconds=2 * 3600)
-admin_correo_limiter = AttemptLimiter("admin_correo", 5, 15 * 60, max_block_seconds=3600)
-# Solicitudes de enlace (cuentan todas, no solo las fallidas) y enlaces inválidos.
-recuperacion_ip_limiter = AttemptLimiter("recuperacion_ip", 10, 3600, max_block_seconds=4 * 3600)
-recuperacion_correo_limiter = AttemptLimiter("recuperacion_correo", 3, 3600)
-token_ip_limiter = AttemptLimiter("enlace_ip", 20, 15 * 60, max_block_seconds=4 * 3600)
-# Asociados: un tercero puede bloquear una cédula ajena, así que la espera máxima es de 2 horas.
-member_ip_limiter = AttemptLimiter("asociado_ip", 10, 15 * 60, max_block_seconds=2 * 3600)
-member_cedula_limiter = AttemptLimiter("asociado_cedula", 5, 15 * 60, max_block_seconds=2 * 3600)
-
-
-def client_ip() -> str:
-    return request.remote_addr or "desconocida"
 
 
 def safe_external_url(value: str) -> bool:
@@ -1042,9 +795,6 @@ def _read_excel_associates(file_storage):
     return [_fila_asociado(row, idx) for row in iterator]
 
 
-ROL_ADMIN = "admin"
-ROL_COMISION = "comision"
-ROLES = {ROL_ADMIN: "Administrador", ROL_COMISION: "Comisión"}
 
 
 def parse_admin_iniciales(texto):
@@ -1205,7 +955,7 @@ def proposal():
     if guard:
         return guard
 
-    miembro = miembro_actual()
+    miembro = miembro_en_sesion()
     cedula = miembro["cedula"]
     associate = fetchone("SELECT cedula, nombre FROM associates WHERE cedula = ?", (cedula,))
     if not associate:
@@ -1276,7 +1026,7 @@ def thanks(proposal_id):
     if guard:
         return guard
     # Un asociado solo puede ver la confirmación de sus propias propuestas.
-    if not repositorio_propuestas.es_del_asociado(proposal_id, miembro_actual()["cedula"]):
+    if not repositorio_propuestas.es_del_asociado(proposal_id, miembro_en_sesion()["cedula"]):
         return redirect(url_for("proposal"))
     return render_template("thanks.html", proposal_id=proposal_id)
 
@@ -1563,12 +1313,7 @@ def admin_login():
         if coincide and row and row["password_hash"] and int(row["activo"]) == 1 and row["rol"] in ROLES:
             admin_login_limiter.reset(ip)
             admin_correo_limiter.reset(clave_limite)
-            # Sesión nueva al autenticarse (evita fijación de sesión).
-            session.clear()
-            session["admin_uid"] = row["id"]
-            session["admin_auth"] = _huella_sesion(row["password_hash"])
-            session.permanent = True
-            g.pop("admin_user", None)
+            iniciar_sesion_admin(row["id"], row["password_hash"])
             execute("UPDATE admin_users SET last_login_at = ? WHERE id = ?", (fechas.ahora(), row["id"]))
             audit_log.info("Login admin exitoso usuario=%s rol=%s ip=%s", row["id"], row["rol"], ip)
             registrar_accion("ingreso", f"rol={row['rol']}", usuario_id=row["id"])
@@ -1712,24 +1457,6 @@ def admin_set_password_anterior(token):
 
 
 # --- Usuarios del panel (solo Administrador) ---------------------------------
-def registrar_accion(accion: str, detalle: str = "", usuario_id=None, ip=None):
-    """Guarda la acción en admin_audit (solo inserción). Sin datos personales de asociados.
-
-    Si falla, la acción ya hecha no se revierte: queda el error en el log de la aplicación.
-    """
-    if usuario_id is None:
-        usuario = current_admin()
-        usuario_id = usuario["id"] if usuario else None
-    try:
-        execute(
-            "INSERT INTO admin_audit (created_at, usuario_id, accion, detalle, ip) VALUES (?, ?, ?, ?, ?)",
-            (fechas.ahora(), usuario_id, accion, str(detalle)[:1000], ip if ip is not None else client_ip()),
-        )
-    except Exception:
-        bd.conexion().rollback()
-        audit_log.exception("No fue posible registrar la acción %s en admin_audit", accion)
-
-
 def _usuario_por_id(user_id):
     row = fetchone("SELECT id, nombre, correo, rol, activo, password_hash FROM admin_users WHERE id = ?", (user_id,))
     return dict(row) if row else None
@@ -1785,7 +1512,7 @@ def admin_create_user():
         flash("No fue posible crear el usuario. Verifique que el correo no esté registrado.", "error")
         return redirect(url_for("admin_users"))
     nuevo = dict(fetchone("SELECT id, nombre, correo, rol FROM admin_users WHERE correo = ?", (correo,)))
-    audit_log.info("Usuario del panel creado usuario=%s rol=%s por=%s", nuevo["id"], rol, current_admin()["id"])
+    audit_log.info("Usuario del panel creado usuario=%s rol=%s por=%s", nuevo["id"], rol, admin_en_sesion()["id"])
     registrar_accion("usuario_creado", f"usuario={nuevo['id']} rol={rol}")
     problema = enviar_enlace_clave(nuevo, "activacion")
     _avisar_envio(
@@ -1799,7 +1526,7 @@ def admin_user_role(user_id):
     guard = admin_guard()
     if guard:
         return guard
-    yo = current_admin()
+    yo = admin_en_sesion()
     rol = request.form.get("rol") or ""
     usuario = _usuario_por_id(user_id)
     if not usuario or rol not in ROLES:
@@ -1819,7 +1546,7 @@ def admin_user_active(user_id):
     guard = admin_guard()
     if guard:
         return guard
-    yo = current_admin()
+    yo = admin_en_sesion()
     activo = request.form.get("activo") == "1"
     usuario = _usuario_por_id(user_id)
     if not usuario:
@@ -1857,7 +1584,7 @@ def admin_user_link(user_id):
     else:
         motivo = "recuperacion" if usuario["password_hash"] else "activacion"
         problema = enviar_enlace_clave(usuario, motivo)
-        audit_log.info("Enlace reenviado usuario=%s por=%s", user_id, current_admin()["id"])
+        audit_log.info("Enlace reenviado usuario=%s por=%s", user_id, admin_en_sesion()["id"])
         registrar_accion("enlace_reenviado", f"usuario={user_id} motivo={motivo}")
         _avisar_envio(problema, f"Enviamos a {usuario['correo']} un enlace nuevo (vence en 1 hora).")
     return redirect(url_for("admin_users"))
@@ -2204,7 +1931,7 @@ def admin_load_statute():
         conn = bd.conexion()
         version_id = registrar_version_estatuto(
             conn, "carga", articulos=articulos, zonas=zonas,
-            nombre_archivo=secure_filename(uploaded.filename), usuario_id=current_admin()["id"],
+            nombre_archivo=secure_filename(uploaded.filename), usuario_id=admin_en_sesion()["id"],
         )
         conn.commit()
     except Exception:
@@ -2331,7 +2058,7 @@ def admin_proposal_decide(proposal_id):
     guard = admin_guard(ROL_ADMIN, ROL_COMISION)
     if guard:
         return guard
-    user = current_admin()
+    user = admin_en_sesion()
     estado_anterior = repositorio_propuestas.estado_de(proposal_id)
     if estado_anterior is None:
         return "Propuesta no encontrada.", 404
@@ -2380,7 +2107,7 @@ def admin_export():
     )
     audit_log.info(
         "Exportación de propuestas a Excel registros=%s usuario=%s ip=%s",
-        len(propuestas), current_admin()["id"], client_ip(),
+        len(propuestas), admin_en_sesion()["id"], client_ip(),
     )
     registrar_accion("exportacion_excel", f"registros={len(propuestas)}")
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")

@@ -16,6 +16,11 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
   `propuestas/repositorio.py`. Las fechas pasan a `fechas.py`. El listado, el detalle, las
   decisiones y el Excel no cambian. Una prueba nueva comprueba que, si falla el registro del
   historial, la decisión no queda aplicada a medias.
+- Las sesiones también salen de `app.py`, a `sesiones/`: la del asociado (`asociado.py`), la del panel
+  con sus perfiles (`panel.py`), el token CSRF (`tokens.py`) y los límites de intentos
+  (`limites.py`). La pista de auditoría pasa a `auditoria.py`. El ingreso, la salida y los
+  vencimientos funcionan igual. Un token de seguridad con caracteres no ASCII ahora se rechaza
+  con el mismo mensaje que cualquier token inválido (antes respondía un error del servidor).
 - El CI rechaza funciones con complejidad ciclomática mayor a 15 (`ruff`, regla C901) y exige tipos
   en las firmas de los módulos nuevos (`mypy`).
 

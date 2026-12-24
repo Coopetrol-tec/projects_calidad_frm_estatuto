@@ -10,6 +10,7 @@ import fechas
 from conftest import ADMIN, ASOCIADO, CLAVE, COMISION, appmod
 from propuestas.referencias import regla_que_bloquea
 from propuestas.repositorio import INSERTAR_PROPUESTA
+from sesiones.panel import ROL_COMISION
 
 AXE = Axe()
 # WCAG 2.1 niveles A y AA. Se exigen sin hallazgos graves ni críticos; los menores se informan.
@@ -169,7 +170,7 @@ def test_administrador_carga_la_base_exporta_y_crea_un_usuario(page: Page, tmp_p
     formulario = page.locator("form[action$='/admin/usuarios/crear']")
     formulario.locator("input[name=nombre]").fill("Persona Nueva")
     formulario.locator("input[name=correo]").fill("persona-nueva@pruebas.coop")
-    formulario.locator("select[name=rol]").select_option(appmod.ROL_COMISION)
+    formulario.locator("select[name=rol]").select_option(ROL_COMISION)
     formulario.locator("button[type=submit]").click()
     expect(page.locator("table")).to_contain_text("persona-nueva@pruebas.coop")
     revisar_accesibilidad(page, "Usuario creado")

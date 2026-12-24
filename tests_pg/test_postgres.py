@@ -9,6 +9,7 @@ from werkzeug.security import generate_password_hash
 from conftest import CSRF, cliente
 from propuestas import servicio as servicio_propuestas
 from propuestas.referencias import CAMPOS_REFERENCIA, regla_que_bloquea
+from sesiones.limites import AttemptLimiter, member_cedula_limiter
 
 CEDULA = "7700770077"
 
@@ -64,7 +65,7 @@ def test_esquema_creado(pg):
 
 def test_limite_con_espera_creciente(app, pg):
     with app.app.test_request_context():
-        limite = app.AttemptLimiter("pg_prueba", 2, 60, max_block_seconds=100)
+        limite = AttemptLimiter("pg_prueba", 2, 60, max_block_seconds=100)
         assert limite.register_failure("x") == 0
         assert limite.register_failure("x") == 60
         assert 55 <= limite.remaining("x") <= 60
@@ -104,7 +105,7 @@ def test_cinco_fallos_bloquean_la_cedula(app, asociado):
     r = validar(cliente(app), asociado, "2015-06-15")
     assert r.status_code == 302 and r.headers["Location"].endswith("/")
     with app.app.test_request_context():
-        assert app.member_cedula_limiter.is_blocked(asociado)
+        assert member_cedula_limiter.is_blocked(asociado)
 
 
 def test_enlace_de_contraseña_y_auditoria(app, pg, usuario):

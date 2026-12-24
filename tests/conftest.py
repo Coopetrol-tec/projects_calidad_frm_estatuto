@@ -42,6 +42,7 @@ os.environ.update({
 import app as appmod  # noqa: E402
 import notificaciones  # noqa: E402
 from propuestas import servicio as servicio_propuestas  # noqa: E402
+from sesiones.panel import huella_sesion  # noqa: E402
 
 CSRF = "t" * 48
 
@@ -144,7 +145,7 @@ def iniciar_sesion_panel(app, c, correo):
         conn.close()
     with c.session_transaction() as s:
         s["admin_uid"] = uid
-        s["admin_auth"] = app._huella_sesion(password_hash)
+        s["admin_auth"] = huella_sesion(password_hash)
     return c
 
 

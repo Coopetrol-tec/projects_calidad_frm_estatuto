@@ -6,6 +6,8 @@ import pytest
 from conftest import CSRF, nuevo_cliente
 from propuestas import servicio as servicio_propuestas
 from propuestas.referencias import CAMPOS_REFERENCIA, regla_que_bloquea
+from sesiones.asociado import MIEMBRO_INACTIVIDAD
+from sesiones.limites import AttemptLimiter, texto_espera
 
 
 def esperar(cond, segundos=10):
@@ -420,7 +422,7 @@ def test_salir_revoca_la_sesion_aunque_se_conserve_la_cookie(app, base):
 def test_la_sesion_vence_por_inactividad(app, base, db):
     c = nuevo_cliente(app)
     ingresar(c, "111", "2015-06-15")
-    db.execute("UPDATE member_sessions SET ultimo_uso = ultimo_uso - ?", (app.MIEMBRO_INACTIVIDAD + 5,))
+    db.execute("UPDATE member_sessions SET ultimo_uso = ultimo_uso - ?", (MIEMBRO_INACTIVIDAD + 5,))
     db.commit()
     assert c.get("/propuesta").status_code == 302
 
@@ -440,14 +442,14 @@ def test_cinco_fallos_bloquean_la_cedula_en_cualquier_worker(app, base, db):
     filas = db.execute("SELECT clave FROM limites_intentos WHERE ambito = 'asociado_cedula'").fetchall()
     assert filas and all(f[0] != "111" and len(f[0]) == 64 for f in filas)
     with app.app.test_request_context():
-        otro_worker = app.AttemptLimiter("asociado_cedula", 5, 15 * 60)
+        otro_worker = AttemptLimiter("asociado_cedula", 5, 15 * 60)
         assert otro_worker.is_blocked("111")
         assert not otro_worker.is_blocked("222")
 
 
 def test_la_espera_crece_con_cada_bloqueo_hasta_el_maximo(app, db):
     with app.app.test_request_context():
-        limite = app.AttemptLimiter("prueba_creciente", 2, 60, max_block_seconds=150)
+        limite = AttemptLimiter("prueba_creciente", 2, 60, max_block_seconds=150)
         esperas = []
         for _ in range(4):
             assert limite.register_failure("x") == 0
@@ -465,7 +467,7 @@ def test_la_espera_crece_con_cada_bloqueo_hasta_el_maximo(app, db):
 
 def test_fallos_fuera_de_la_ventana_no_suman(app, db):
     with app.app.test_request_context():
-        limite = app.AttemptLimiter("prueba_ventana", 2, 60)
+        limite = AttemptLimiter("prueba_ventana", 2, 60)
         limite.register_failure("y")
         db.execute("UPDATE limites_intentos SET ventana_inicio = ventana_inicio - 61 WHERE ambito = 'prueba_ventana'")
         db.commit()
@@ -478,7 +480,7 @@ def test_fallos_fuera_de_la_ventana_no_suman(app, db):
     (3600, "1 hora"), (3660, "1 hora y 1 minuto"), (7500, "2 horas y 5 minutos"),
 ])
 def test_texto_espera(app, segundos, texto):
-    assert app.texto_espera(segundos) == texto
+    assert texto_espera(segundos) == texto
 
 
 # --- Cuota diaria, modo de carga y tamaño del cuerpo (FUN-04, FUN-05, SEC-15) --
