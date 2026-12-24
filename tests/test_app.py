@@ -3,7 +3,12 @@ import time
 
 import pytest
 
+from configuracion.entorno import TEXTOS_AUDIENCIA
 from conftest import CSRF, nuevo_cliente
+from propuestas import servicio as servicio_propuestas
+from propuestas.referencias import CAMPOS_REFERENCIA, regla_que_bloquea
+from sesiones.asociado import MIEMBRO_INACTIVIDAD
+from sesiones.limites import AttemptLimiter, texto_espera
 
 
 def esperar(cond, segundos=10):
@@ -37,9 +42,7 @@ def referencia(app):
     with app.app.app_context():
         return next(
             i for i in app.load_structure()["items"]
-            if i.get("articulo") and not app.find_blocking_restriction(
-                i.get("capitulo") or "", i.get("articulo") or "", i.get("paragrafo") or "",
-                i.get("numeral") or "", i.get("literal") or "")
+            if i.get("articulo") and not regla_que_bloquea(app.get_statute_restrictions(), i)
         )
 
 
@@ -67,15 +70,10 @@ def proponer(c, item, tipo="Modificación"):
     return r.get_json()["proposal_id"]
 
 
-CAMPOS_REFERENCIA = ("capitulo", "articulo", "paragrafo", "numeral", "literal")
-
-
 def no_bloqueados(app):
     with app.app.app_context():
-        return [
-            i for i in app.load_structure()["items"]
-            if not app.find_blocking_restriction(*(i.get(k) or "" for k in CAMPOS_REFERENCIA))
-        ]
+        reglas = app.get_statute_restrictions()
+        return [i for i in app.load_structure()["items"] if not regla_que_bloquea(reglas, i)]
 
 
 def ultima_notificacion(db):
@@ -263,7 +261,7 @@ def test_textos_por_defecto_dicen_asociado(app):
 
 
 def test_instancia_de_empleados_dice_empleado(app, admin, monkeypatch):
-    monkeypatch.setattr(app, "TEXTOS", app.TEXTOS_AUDIENCIA["empleados"])
+    monkeypatch.setattr(app, "TEXTOS", TEXTOS_AUDIENCIA["empleados"])
     html = app.app.test_client().get("/").get_data(as_text=True)
     assert "Valide su condición de empleado" in html and "presentadas por los empleados" in html
     assert "asociado" not in html.lower()
@@ -286,7 +284,7 @@ def test_rechaza_referencia_manipulada(app, base, referencia):
     c = nuevo_cliente(app)
     ingresar(c, "111", "2015-06-15")
     r = c.post("/propuesta", data={
-        "_csrf_token": CSRF, "capitulo": "x" * (app.MAX_CAMPO_REFERENCIA + 1),
+        "_csrf_token": CSRF, "capitulo": "x" * (servicio_propuestas.MAX_CAMPO_REFERENCIA + 1),
         "articulo": referencia.get("articulo") or "", "pagina": "1", "referencia_texto": "texto",
         "tipo_cambio": "Modificación", "propuesta": "Propuesta de prueba",
         "justificacion": "Justificación", "modalidad_propuesta": "Propuesta individual",
@@ -396,19 +394,6 @@ def test_continuacion_conserva_su_pagina_y_su_texto(app, base, db):
         assert fila == (item["page"], (item.get("snippet") or item.get("label"))[:4000])
 
 
-def test_resolver_referencia(app):
-    estructura = {"items": [
-        {"capitulo": "Cap I", "articulo": "5", "page": 4, "snippet": "inicio"},
-        {"capitulo": "Cap I", "articulo": "5", "page": 5, "snippet": "sigue", "continuation": True},
-    ]}
-    referencia = {"capitulo": " cap i ", "articulo": "5"}
-    assert app.resolve_statute_reference(estructura, referencia, "5")["snippet"] == "sigue"
-    assert app.resolve_statute_reference(estructura, referencia, "9")["snippet"] == "inicio"
-    assert app.resolve_statute_reference(estructura, {"capitulo": "Cap I", "articulo": "05"}) is None
-    assert app.resolve_statute_reference(estructura, {}) is None
-    assert app.resolve_statute_reference({"items": []}, referencia) is None
-
-
 # --- Sesión del asociado en el servidor (SEC-07) ------------------------------
 
 def test_la_cookie_no_lleva_datos_del_asociado(app, base):
@@ -438,7 +423,7 @@ def test_salir_revoca_la_sesion_aunque_se_conserve_la_cookie(app, base):
 def test_la_sesion_vence_por_inactividad(app, base, db):
     c = nuevo_cliente(app)
     ingresar(c, "111", "2015-06-15")
-    db.execute("UPDATE member_sessions SET ultimo_uso = ultimo_uso - ?", (app.MIEMBRO_INACTIVIDAD + 5,))
+    db.execute("UPDATE member_sessions SET ultimo_uso = ultimo_uso - ?", (MIEMBRO_INACTIVIDAD + 5,))
     db.commit()
     assert c.get("/propuesta").status_code == 302
 
@@ -458,14 +443,14 @@ def test_cinco_fallos_bloquean_la_cedula_en_cualquier_worker(app, base, db):
     filas = db.execute("SELECT clave FROM limites_intentos WHERE ambito = 'asociado_cedula'").fetchall()
     assert filas and all(f[0] != "111" and len(f[0]) == 64 for f in filas)
     with app.app.test_request_context():
-        otro_worker = app.AttemptLimiter("asociado_cedula", 5, 15 * 60)
+        otro_worker = AttemptLimiter("asociado_cedula", 5, 15 * 60)
         assert otro_worker.is_blocked("111")
         assert not otro_worker.is_blocked("222")
 
 
 def test_la_espera_crece_con_cada_bloqueo_hasta_el_maximo(app, db):
     with app.app.test_request_context():
-        limite = app.AttemptLimiter("prueba_creciente", 2, 60, max_block_seconds=150)
+        limite = AttemptLimiter("prueba_creciente", 2, 60, max_block_seconds=150)
         esperas = []
         for _ in range(4):
             assert limite.register_failure("x") == 0
@@ -483,7 +468,7 @@ def test_la_espera_crece_con_cada_bloqueo_hasta_el_maximo(app, db):
 
 def test_fallos_fuera_de_la_ventana_no_suman(app, db):
     with app.app.test_request_context():
-        limite = app.AttemptLimiter("prueba_ventana", 2, 60)
+        limite = AttemptLimiter("prueba_ventana", 2, 60)
         limite.register_failure("y")
         db.execute("UPDATE limites_intentos SET ventana_inicio = ventana_inicio - 61 WHERE ambito = 'prueba_ventana'")
         db.commit()
@@ -496,7 +481,7 @@ def test_fallos_fuera_de_la_ventana_no_suman(app, db):
     (3600, "1 hora"), (3660, "1 hora y 1 minuto"), (7500, "2 horas y 5 minutos"),
 ])
 def test_texto_espera(app, segundos, texto):
-    assert app.texto_espera(segundos) == texto
+    assert texto_espera(segundos) == texto
 
 
 # --- Cuota diaria, modo de carga y tamaño del cuerpo (FUN-04, FUN-05, SEC-15) --
@@ -505,7 +490,7 @@ def test_cuota_diaria_de_propuestas(app, base, db, referencia, monkeypatch):
     hoy = db.execute(
         "SELECT COUNT(*) FROM proposals WHERE cedula = '1020304050' AND created_at >= date('now', 'localtime')"
     ).fetchone()[0]
-    monkeypatch.setattr(app, "MAX_PROPUESTAS_DIA", hoy + 2)
+    monkeypatch.setattr(servicio_propuestas, "MAX_PROPUESTAS_DIA", hoy + 2)
     c = nuevo_cliente(app)
     ingresar(c, "1020304050", "2015-06-15")
     assert enviar(c, referencia).status_code == 200

@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from conftest import ROOT
+from propuestas.referencias import clave_referencia
 from utils.statute_parser import PARSER_VERSION, process_statute_pdf
 
 PDF = ROOT / "data" / "estatuto.pdf"
@@ -75,7 +76,7 @@ def test_mapeo_de_referencias_v3_a_v4(app, v3, estructura):
     assert len(m) == 40
 
     def clave(articulo, paragrafo="", numeral="", literal=""):
-        return app._ref_key({"capitulo": capitulo_de(estructura, articulo), "articulo": articulo,
+        return clave_referencia({"capitulo": capitulo_de(estructura, articulo), "articulo": articulo,
                              "paragrafo": paragrafo, "numeral": numeral, "literal": literal})
 
     cap = capitulo_de

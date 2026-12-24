@@ -136,7 +136,14 @@ CI falla si no corresponden.
 ## 7. Archivos principales
 
 ```text
-app.py                  aplicación Flask (rutas, seguridad, base de datos)
+acceso/                 ingreso al panel: contraseñas, enlaces de acceso y usuarios
+app.py                  aplicación Flask (rutas y seguridad)
+auditoria.py            pista de auditoría (registro y tabla admin_audit)
+bd.py                   acceso a la base (SQLite o PostgreSQL)
+configuracion/          variables del entorno y ajustes del panel
+fechas.py               fechas guardadas (ISO 8601) y su formato en pantalla y Excel
+propuestas/             propuestas: validación, decisiones de la Comisión, Excel y consultas
+sesiones/               sesión del asociado y del panel, CSRF y límites de intentos
 migraciones.py          esquema de la base, versionado (se aplica solo al arrancar)
 notificaciones.py       correos de confirmación y de acceso al panel
 serve.py                arranque con Waitress (contenedor Windows)

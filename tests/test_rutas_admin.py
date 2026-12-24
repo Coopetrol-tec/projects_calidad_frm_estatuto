@@ -7,6 +7,7 @@ import shutil
 import pytest
 
 from conftest import CSRF, nuevo_cliente
+from propuestas import panel as panel_propuestas
 from test_app import (  # noqa: F401 (fixtures)
     CAMPOS_REFERENCIA,
     base,
@@ -298,7 +299,7 @@ def test_rf09_cada_asociado_ve_solo_sus_confirmaciones(app, base, referencia):
 # --- Rendimiento: paginación y caché de la estructura (REN-01, REN-03) ----------------
 
 def test_el_listado_de_propuestas_se_pagina_y_conserva_los_filtros(app, admin, db, monkeypatch):
-    monkeypatch.setattr(app, "PROPUESTAS_POR_PAGINA", 5)
+    monkeypatch.setattr(panel_propuestas, "PROPUESTAS_POR_PAGINA", 5)
     db.executemany(
         "INSERT INTO proposals (cedula, nombre, articulo, tipo_cambio, propuesta, consentimiento_at, created_at) "
         "VALUES ('555', 'Paginación', '5', 'Adición', 'Propuesta de paginación', ?, ?)",

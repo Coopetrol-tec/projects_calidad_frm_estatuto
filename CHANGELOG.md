@@ -4,6 +4,47 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 `coopetrol/estatutos:X.Y.Z`. Para volver a una versión anterior ver
 "Volver a una versión anterior" en `DESPLIEGUE_DOCKER.md`.
 
+## 1.6.1 — 2026-12-24
+
+**Al desplegar:**
+- Sin cambios en la base de datos, en las variables del `.env` ni en los `.war` de Tomcat. Volver a
+  1.6.0 con `-Revertir` sigue funcionando.
+- Si el `.env` define `HSTS_MAX_AGE` o `NOTIFICACIONES_REINTENTO_MIN`, deben ser números enteros
+  (como antes; ahora el mensaje de error nombra la variable).
+
+`app.py` se divide en módulos por dominio (actividad 4.1 de la remediación, partes 1 a 5). Las
+pantallas, los mensajes y los datos guardados no cambian.
+
+- Las propuestas de los asociados salen de `app.py` a `propuestas/`: la validación del formulario
+  queda en `servicio.py` (sin Flask ni base de datos, con pruebas propias en
+  `tests/test_propuestas.py`), las consultas en `repositorio.py` y la referencia al Estatuto en
+  `referencias.py`. El acceso a la base pasa a `bd.py`. La ruta `/propuesta` hace lo mismo que antes:
+  mismos mensajes, códigos de respuesta y datos guardados.
+- El panel de propuestas también sale de `app.py`: búsqueda, paginación y decisiones de la Comisión
+  en `propuestas/panel.py`, el Excel en `propuestas/exportacion.py` y sus consultas en
+  `propuestas/repositorio.py`. Las fechas pasan a `fechas.py`. El listado, el detalle, las
+  decisiones y el Excel no cambian. Una prueba nueva comprueba que, si falla el registro del
+  historial, la decisión no queda aplicada a medias.
+- Las sesiones también salen de `app.py`, a `sesiones/`: la del asociado (`asociado.py`), la del panel
+  con sus perfiles (`panel.py`), el token CSRF (`tokens.py`) y los límites de intentos
+  (`limites.py`). La pista de auditoría pasa a `auditoria.py`. El ingreso, la salida y los
+  vencimientos funcionan igual. Un token de seguridad con caracteres no ASCII ahora se rechaza
+  con el mismo mensaje que cualquier token inválido (antes respondía un error del servidor).
+- El ingreso al panel también sale de `app.py`, a `acceso/`: las reglas de la contraseña
+  (`claves.py`), los enlaces para crearla o restablecerla (`enlaces.py`), los administradores
+  iniciales y la verificación del ingreso (`usuarios.py`) y sus consultas (`repositorio.py`). El
+  ingreso, la recuperación, la administración de usuarios y el comando `restablecer-admin`
+  funcionan igual. Pruebas propias en `tests/test_acceso.py`.
+- La configuración también sale de `app.py`, a `configuracion/`: la lectura y validación de las
+  variables del entorno al arrancar (`entorno.py`) y los ajustes del panel (`ajustes.py` y
+  `repositorio.py`). Cambios menores:
+  - los ajustes del panel se guardan en una sola transacción (antes, uno por uno);
+  - un valor no numérico en `HSTS_MAX_AGE` o `NOTIFICACIONES_REINTENTO_MIN` detiene el arranque con un
+    mensaje que nombra la variable (antes, un error de Python sin ese dato);
+  - `SQLITE_PATH` también se puede definir en `.env` (antes solo como variable del sistema).
+- El CI rechaza funciones con complejidad ciclomática mayor a 15 (`ruff`, regla C901) y exige tipos
+  en las firmas de los módulos nuevos (`mypy`).
+
 ## 1.6.0 — 2026-12-24
 
 **Al desplegar:**

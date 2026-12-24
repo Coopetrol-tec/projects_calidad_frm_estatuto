@@ -41,6 +41,8 @@ os.environ.update({
 
 import app as appmod  # noqa: E402
 import notificaciones  # noqa: E402
+from propuestas import servicio as servicio_propuestas  # noqa: E402
+from sesiones.panel import huella_sesion  # noqa: E402
 
 CSRF = "t" * 48
 
@@ -80,7 +82,7 @@ def app():
 def sin_cuota_diaria(monkeypatch):
     """Las pruebas registran muchas propuestas con las mismas cédulas el mismo día; la cuota se
     prueba aparte."""
-    monkeypatch.setattr(appmod, "MAX_PROPUESTAS_DIA", 10**6)
+    monkeypatch.setattr(servicio_propuestas, "MAX_PROPUESTAS_DIA", 10**6)
 
 
 @pytest.fixture(autouse=True)
@@ -143,7 +145,7 @@ def iniciar_sesion_panel(app, c, correo):
         conn.close()
     with c.session_transaction() as s:
         s["admin_uid"] = uid
-        s["admin_auth"] = app._huella_sesion(password_hash)
+        s["admin_auth"] = huella_sesion(password_hash)
     return c
 
 

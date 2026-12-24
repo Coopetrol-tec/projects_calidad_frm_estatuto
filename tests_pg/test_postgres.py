@@ -6,7 +6,11 @@ import psycopg
 import pytest
 from werkzeug.security import generate_password_hash
 
+from acceso.enlaces import emitir_token_clave
 from conftest import CSRF, cliente
+from propuestas import servicio as servicio_propuestas
+from propuestas.referencias import CAMPOS_REFERENCIA, regla_que_bloquea
+from sesiones.limites import AttemptLimiter, member_cedula_limiter
 
 CEDULA = "7700770077"
 
@@ -45,12 +49,12 @@ def validar(c, cedula, fecha):
 
 def proponer(app, c):
     with app.app.app_context():
-        item = next(i for i in app.load_structure()["items"] if i.get("articulo") and not app.find_blocking_restriction(
-            *(i.get(k) or "" for k in app.REF_FIELDS)))
+        reglas = app.get_statute_restrictions()
+        item = next(i for i in app.load_structure()["items"] if i.get("articulo") and not regla_que_bloquea(reglas, i))
     return c.post("/propuesta", data={
         "_csrf_token": CSRF, "tipo_cambio": "Modificación", "propuesta": "Propuesta en PostgreSQL",
         "justificacion": "Prueba", "modalidad_propuesta": "Propuesta individual",
-        "pagina": str(item.get("page") or ""), **{k: item.get(k) or "" for k in app.REF_FIELDS},
+        "pagina": str(item.get("page") or ""), **{k: item.get(k) or "" for k in CAMPOS_REFERENCIA},
     }, headers={"X-Requested-With": "XMLHttpRequest"})
 
 
@@ -62,7 +66,7 @@ def test_esquema_creado(pg):
 
 def test_limite_con_espera_creciente(app, pg):
     with app.app.test_request_context():
-        limite = app.AttemptLimiter("pg_prueba", 2, 60, max_block_seconds=100)
+        limite = AttemptLimiter("pg_prueba", 2, 60, max_block_seconds=100)
         assert limite.register_failure("x") == 0
         assert limite.register_failure("x") == 60
         assert 55 <= limite.remaining("x") <= 60
@@ -82,7 +86,7 @@ def test_sesion_del_asociado_cuota_y_salida(app, pg, asociado, monkeypatch):
         copia = dict(s)
     assert set(copia) <= {"member_sid", "_csrf_token", "_permanent", "_flashes"}
 
-    monkeypatch.setattr(app, "MAX_PROPUESTAS_DIA", 2)
+    monkeypatch.setattr(servicio_propuestas, "MAX_PROPUESTAS_DIA", 2)
     assert proponer(app, c).status_code == 200
     assert proponer(app, c).status_code == 200
     r = proponer(app, c)
@@ -102,13 +106,13 @@ def test_cinco_fallos_bloquean_la_cedula(app, asociado):
     r = validar(cliente(app), asociado, "2015-06-15")
     assert r.status_code == 302 and r.headers["Location"].endswith("/")
     with app.app.test_request_context():
-        assert app.member_cedula_limiter.is_blocked(asociado)
+        assert member_cedula_limiter.is_blocked(asociado)
 
 
 def test_enlace_de_contraseña_y_auditoria(app, pg, usuario):
     with app.app.test_request_context():
-        primero = app.emitir_token_clave(usuario[0], "recuperacion")
-        segundo = app.emitir_token_clave(usuario[0], "recuperacion")
+        primero = emitir_token_clave(usuario[0], "recuperacion")
+        segundo = emitir_token_clave(usuario[0], "recuperacion")
     c = cliente(app)
     assert c.post("/admin/clave", data={"_csrf_token": CSRF, "accion": "abrir", "token": primero}).status_code == 303
     r = c.post("/admin/clave", data={"_csrf_token": CSRF, "accion": "guardar",

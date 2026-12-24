@@ -42,6 +42,9 @@ os.environ.update({
 })
 
 import app as appmod  # noqa: E402
+import bd  # noqa: E402
+import fechas  # noqa: E402
+from sesiones.panel import ROL_ADMIN, ROL_COMISION, huella_sesion  # noqa: E402
 
 CLAVE = "Frase-de-pruebas-e2e-7"
 ASOCIADO = {"cedula": "71234567", "fecha": "2015-06-15", "nombre": "Asociada de Prueba"}
@@ -52,13 +55,13 @@ COMISION = "comision-e2e@pruebas.coop"
 def _usuario(correo: str, rol: str, nombre: str) -> None:
     from werkzeug.security import generate_password_hash
 
-    conn = appmod._connect_database()
+    conn = bd.conectar()
     try:
-        appmod._direct_execute(
+        bd.ejecutar_en(
             conn,
             "INSERT INTO admin_users (nombre, correo, rol, activo, password_hash, created_at) "
             "VALUES (?, ?, ?, 1, ?, ?)",
-            (nombre, correo, rol, generate_password_hash(CLAVE), appmod._ahora()),
+            (nombre, correo, rol, generate_password_hash(CLAVE), fechas.ahora()),
         )
         conn.commit()
     finally:
@@ -68,9 +71,9 @@ def _usuario(correo: str, rol: str, nombre: str) -> None:
 def _cargar_asociados() -> None:
     """Carga la base con el mismo formulario del panel, desde un cliente de pruebas de Flask."""
     cliente = appmod.app.test_client()
-    conn = appmod._connect_database()
+    conn = bd.conectar()
     try:
-        uid, huella = appmod._direct_execute(
+        uid, huella = bd.ejecutar_en(
             conn, "SELECT id, password_hash FROM admin_users WHERE correo = ?", (ADMIN,)
         ).fetchone()
     finally:
@@ -78,7 +81,7 @@ def _cargar_asociados() -> None:
     with cliente.session_transaction() as s:
         s["_csrf_token"] = "x" * 48
         s["admin_uid"] = uid
-        s["admin_auth"] = appmod._huella_sesion(huella)
+        s["admin_auth"] = huella_sesion(huella)
     csv = f"cedula;nombre;fecha_expedicion\n{ASOCIADO['cedula']};{ASOCIADO['nombre']};15/06/2015\n"
     r = cliente.post("/admin/asociados/cargar", data={
         "_csrf_token": "x" * 48, "modo": "reemplazar",
@@ -93,8 +96,8 @@ def base_url():
     un asociado. pytest-playwright usa este valor para resolver page.goto("/...")."""
     from werkzeug.serving import make_server
 
-    _usuario(ADMIN, appmod.ROL_ADMIN, "Administración E2E")
-    _usuario(COMISION, appmod.ROL_COMISION, "Comisión E2E")
+    _usuario(ADMIN, ROL_ADMIN, "Administración E2E")
+    _usuario(COMISION, ROL_COMISION, "Comisión E2E")
     _cargar_asociados()
     servidor = make_server("127.0.0.1", PUERTO, appmod.app, threaded=True)
     hilo = threading.Thread(target=servidor.serve_forever, daemon=True)

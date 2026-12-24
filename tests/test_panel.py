@@ -9,6 +9,9 @@ from email import policy
 import pytest
 from openpyxl import load_workbook
 
+from acceso.claves import validar_clave
+from acceso.enlaces import MENSAJE_RECUPERACION, emitir_token_clave
+from acceso.usuarios import parse_admin_iniciales, seed_admin_users
 from conftest import CLAVE_PRUEBAS, CSRF, iniciar_sesion_panel, nuevo_cliente, usuario_panel
 
 
@@ -68,7 +71,7 @@ def guardar_clave(c, clave, repetida=None):
 # --- Administradores iniciales (ADMIN_INICIALES) -------------------------------
 
 def test_parse_admin_iniciales(app):
-    entradas = app.parse_admin_iniciales(
+    entradas = parse_admin_iniciales(
         "Diego Pérez <DPerez@Coop.coop>;  ; sin-correo ; ana@coop.coop\n Repetido <dperez@coop.coop>"
     )
     assert entradas == [("Diego Pérez", "dperez@coop.coop"), ("ana", "ana@coop.coop")]
@@ -85,7 +88,7 @@ def test_admin_iniciales_se_crean_sin_contraseña(app, db):
 def test_sembrar_no_pisa_cambios_hechos_en_el_panel(app, db):
     usuario_panel(app, "sembrado@pruebas.coop", rol="comision", activo=False)
     with app.app.app_context():
-        assert app.seed_admin_users([("Sembrado", "sembrado@pruebas.coop")]) == 0
+        assert seed_admin_users([("Sembrado", "sembrado@pruebas.coop")]) == 0
     assert db.execute("SELECT rol, activo FROM admin_users WHERE correo = 'sembrado@pruebas.coop'").fetchone() == ("comision", 0)
 
 
@@ -228,7 +231,7 @@ def test_recuperar_con_correo_desconocido_responde_igual_y_no_envia(app, buzon):
     antes = len(buzon.mensajes)
     c = nuevo_cliente(app)
     r = c.post("/admin/recuperar", data={"_csrf_token": CSRF, "correo": "nadie@pruebas.coop"}, follow_redirects=True)
-    assert app.MENSAJE_RECUPERACION in r.get_data(as_text=True)
+    assert MENSAJE_RECUPERACION in r.get_data(as_text=True)
     time.sleep(0.5)
     assert len(buzon.mensajes) == antes
 
@@ -236,8 +239,8 @@ def test_recuperar_con_correo_desconocido_responde_igual_y_no_envia(app, buzon):
 def test_pedir_otro_enlace_no_anula_el_vigente_y_usar_uno_anula_todos(app, db):
     uid = usuario_panel(app, "vence@pruebas.coop")
     with app.app.test_request_context():
-        primero = app.emitir_token_clave(uid, "recuperacion")
-        segundo = app.emitir_token_clave(uid, "recuperacion")
+        primero = emitir_token_clave(uid, "recuperacion")
+        segundo = emitir_token_clave(uid, "recuperacion")
     # Un tercero que pida enlaces con el correo ajeno no deja sin servir el que ya llegó.
     c = nuevo_cliente(app)
     assert abrir_enlace(c, primero).status_code == 303
@@ -249,7 +252,7 @@ def test_pedir_otro_enlace_no_anula_el_vigente_y_usar_uno_anula_todos(app, db):
 def test_enlace_vencido_no_sirve(app, db):
     uid = usuario_panel(app, "vence2@pruebas.coop")
     with app.app.test_request_context():
-        token = app.emitir_token_clave(uid, "recuperacion")
+        token = emitir_token_clave(uid, "recuperacion")
     c = nuevo_cliente(app)
     assert abrir_enlace(c, token).status_code == 303
     db.execute("UPDATE admin_password_tokens SET expires_at = '2000-01-01T00:00:00' WHERE user_id = ?", (uid,))
@@ -263,7 +266,7 @@ def test_enlace_vencido_no_sirve(app, db):
 def test_enlace_anterior_con_token_en_la_ruta_sigue_sirviendo(app):
     uid = usuario_panel(app, "anterior@pruebas.coop")
     with app.app.test_request_context():
-        token = app.emitir_token_clave(uid, "recuperacion")
+        token = emitir_token_clave(uid, "recuperacion")
     c = nuevo_cliente(app)
     r = c.get(f"/admin/clave/{token}")
     assert r.status_code == 303 and r.headers["Location"].endswith("/admin/clave")
@@ -280,7 +283,7 @@ def test_definir_la_clave_levanta_el_bloqueo_por_correo(app, buzon):
     assert r.status_code == 429 and "Espere 15 minutos" in r.get_data(as_text=True)
     uid = usuario_panel(app, "bloqueada@pruebas.coop")
     with app.app.test_request_context():
-        token = app.emitir_token_clave(uid, "recuperacion")
+        token = emitir_token_clave(uid, "recuperacion")
     c = nuevo_cliente(app)
     abrir_enlace(c, token)
     assert guardar_clave(c, "Recuperada-clave-123").status_code == 302
@@ -406,6 +409,25 @@ def test_unifica_enlaza_ambas_propuestas_y_se_puede_revertir(app, admin, db):
     assert historial == [("unificada", f"#{destino}, #{otra}"), ("pendiente", None)]
 
 
+def test_si_falla_el_historial_la_decision_no_queda_a_medias(app, admin, db, monkeypatch):
+    import bd
+
+    destino = crear_propuesta(db)
+    pid = crear_propuesta(db)
+    original = bd.ejecutar_en
+
+    def fallar_en_el_historial(conn, sql, params=()):
+        if sql.startswith("INSERT INTO proposal_decisions"):
+            raise RuntimeError("falla simulada")
+        return original(conn, sql, params)
+
+    monkeypatch.setattr(bd, "ejecutar_en", fallar_en_el_historial)
+    r = decidir(admin, pid, "unificada", "Dicen lo mismo", unifica_con=str(destino), follow_redirects=True)
+    assert "No fue posible registrar la decisión" in r.get_data(as_text=True)
+    assert db.execute("SELECT estado FROM proposals WHERE id = ?", (pid,)).fetchone()[0] == "pendiente"
+    assert db.execute("SELECT COUNT(*) FROM proposal_unions WHERE proposal_id = ?", (pid,)).fetchone()[0] == 0
+
+
 def test_listado_filtra_por_estado_y_busca_por_numero(app, admin, db):
     pid = crear_propuesta(db, nombre="Filtro Estado")
     decidir(admin, pid, "rechazada", "No")
@@ -495,13 +517,13 @@ def test_la_pista_de_auditoria_es_de_solo_insercion(app, admin, db):
     "juanperez2026",
 ])
 def test_rechaza_contraseñas_comunes(app, clave):
-    errores = app.validar_clave(clave, clave, "juan.perez@pruebas.coop")
+    errores = validar_clave(clave, clave, "juan.perez@pruebas.coop")
     assert any("muy común" in e for e in errores), errores
 
 
 @pytest.mark.parametrize("clave", [CLAVE_PRUEBAS, "MiPerroLuna2026", "tierra-cafe-loma-7", "Montaña#Verde92"])
 def test_admite_frases_y_combinaciones_poco_comunes(app, clave):
-    assert app.validar_clave(clave, clave, "juan.perez@pruebas.coop") == []
+    assert validar_clave(clave, clave, "juan.perez@pruebas.coop") == []
 
 
 def test_la_lista_de_contraseñas_comunes_se_genera_igual(app, tmp_path):

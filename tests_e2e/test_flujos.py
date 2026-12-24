@@ -5,7 +5,12 @@ from axe_playwright_python.sync_playwright import Axe
 from openpyxl import load_workbook
 from playwright.sync_api import Page, expect
 
+import bd
+import fechas
 from conftest import ADMIN, ASOCIADO, CLAVE, COMISION, appmod
+from propuestas.referencias import regla_que_bloquea
+from propuestas.repositorio import INSERTAR_PROPUESTA
+from sesiones.panel import ROL_COMISION
 
 AXE = Axe()
 # WCAG 2.1 niveles A y AA. Se exigen sin hallazgos graves ni críticos; los menores se informan.
@@ -47,11 +52,10 @@ def ingresar_panel(page: Page, correo: str) -> None:
 def _apartado_editable() -> dict:
     """Un artículo que ninguna restricción bloquea (los textos no editables abren un aviso)."""
     with appmod.app.app_context():
+        reglas = appmod.get_statute_restrictions()
         return next(
             i for i in appmod.load_structure()["items"]
-            if i.get("articulo") and not i.get("continuation") and not appmod.find_blocking_restriction(
-                *(i.get(k) or "" for k in ("capitulo", "articulo", "paragrafo", "numeral", "literal"))
-            )
+            if i.get("articulo") and not i.get("continuation") and not regla_que_bloquea(reglas, i)
         )
 
 
@@ -61,16 +65,16 @@ def _propuesta_sembrada() -> int:
         i for i in appmod.load_structure()["items"]
         if i.get("articulo") and not i.get("continuation")
     )
-    ahora = appmod._ahora()
+    ahora = fechas.ahora()
     valores = (
         ASOCIADO["cedula"], ASOCIADO["nombre"], item.get("capitulo") or "", item.get("articulo") or "",
         item.get("paragrafo") or "", item.get("numeral") or "", item.get("literal") or "",
         str(item.get("page") or ""), "texto", "Modificación", "Propuesta para decidir en la prueba.",
         ahora, ahora, "Justificación.", "Propuesta individual", None, None,
     )
-    conn = appmod._connect_database()
+    conn = bd.conectar()
     try:
-        pid = appmod._direct_execute(conn, appmod.INSERTAR_PROPUESTA, valores).lastrowid
+        pid = bd.ejecutar_en(conn, INSERTAR_PROPUESTA, valores).lastrowid
         conn.commit()
         return pid
     finally:
@@ -78,9 +82,9 @@ def _propuesta_sembrada() -> int:
 
 
 def _estado(pid: int) -> str:
-    conn = appmod._connect_database()
+    conn = bd.conectar()
     try:
-        return appmod._direct_execute(conn, "SELECT estado FROM proposals WHERE id = ?", (pid,)).fetchone()[0]
+        return bd.ejecutar_en(conn, "SELECT estado FROM proposals WHERE id = ?", (pid,)).fetchone()[0]
     finally:
         conn.close()
 
@@ -166,7 +170,7 @@ def test_administrador_carga_la_base_exporta_y_crea_un_usuario(page: Page, tmp_p
     formulario = page.locator("form[action$='/admin/usuarios/crear']")
     formulario.locator("input[name=nombre]").fill("Persona Nueva")
     formulario.locator("input[name=correo]").fill("persona-nueva@pruebas.coop")
-    formulario.locator("select[name=rol]").select_option(appmod.ROL_COMISION)
+    formulario.locator("select[name=rol]").select_option(ROL_COMISION)
     formulario.locator("button[type=submit]").click()
     expect(page.locator("table")).to_contain_text("persona-nueva@pruebas.coop")
     revisar_accesibilidad(page, "Usuario creado")
