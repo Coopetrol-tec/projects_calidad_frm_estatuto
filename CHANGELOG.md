@@ -4,7 +4,15 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 `coopetrol/estatutos:X.Y.Z`. Para volver a una versión anterior ver
 "Volver a una versión anterior" en `DESPLIEGUE_DOCKER.md`.
 
-## Sin publicar
+## 1.5.0 — 2026-12-24
+
+**Al desplegar:**
+- El primer arranque aplica las migraciones 1 a 5. Revise en el log si alguna restricción se omitió
+  por datos antiguos (`cmd /c "docker logs estatutos 2>&1 | findstr /i migraci"`).
+- El contenedor pasa a correr como `ContainerUser`; `actualizar.ps1` ajusta los permisos de los
+  volúmenes. Compruébelo con `docker exec estatutos whoami` (`user manager\containeruser`).
+- Volver a 1.4.0 con `-Revertir` sigue funcionando. Esa versión mostraría algunas fechas con el
+  sufijo de zona horaria (`-05:00`).
 
 - **Migraciones versionadas del esquema** (`migraciones.py`, tabla `schema_migrations`): se aplican
   al arrancar, una sola vez, en una transacción y con bloqueo. Si una falla, la base queda como
