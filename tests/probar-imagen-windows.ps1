@@ -36,14 +36,16 @@ function Ok($cond, $msg) { if ($cond) { Write-Host "OK    $msg" } else { Write-H
 # docker con la salida de error como texto (en PowerShell 5.1 sería una excepción con "Stop").
 function Invoke-Docker {
     $previo = $ErrorActionPreference; $ErrorActionPreference = "Continue"
-    try { (& docker @args 2>&1 | Out-String).Trim() } finally { $ErrorActionPreference = $previo }
+    try { (& docker @args 2>&1 | ForEach-Object { "$_" } | Out-String).Trim() } finally { $ErrorActionPreference = $previo }
 }
 
 $responde = $false
 try {
-    # 1. Volúmenes "de una versión anterior": archivos creados por ContainerAdministrator.
+    # 1. Volúmenes "de una versión anterior": la versión 1.4.0 (como ContainerAdministrator) ya había
+    #    copiado el Estatuto al volumen de datos y creado otros archivos. El de imágenes queda vacío
+    #    para probar también la siembra de un volumen nuevo como ContainerUser.
     Invoke-Docker run --rm --isolation process --user ContainerAdministrator @volumenes $Imagen `
-        cmd /c "echo anterior> C:\app\data\anterior.txt && echo anterior> C:\app\instance\anterior.txt" | Out-Null
+        cmd /c "xcopy /E /I /Y /Q C:\app\seed\data C:\app\data && echo anterior> C:\app\data\anterior.txt && echo anterior> C:\app\instance\anterior.txt" | Out-Null
     Ok ($LASTEXITCODE -eq 0) "volúmenes con archivos de una versión anterior"
     Invoke-Docker run --rm --isolation process @volumenes $Imagen cmd /c "echo nuevo>> C:\app\data\anterior.txt" | Out-Null
     Write-Host ("      Sin ajustar permisos, ContainerUser {0} modificarlos." -f $(if ($LASTEXITCODE) { "no puede" } else { "puede" }))
