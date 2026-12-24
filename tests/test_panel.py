@@ -3,6 +3,7 @@ import email
 import io
 import re
 import time
+from datetime import datetime
 from email import policy
 
 import pytest
@@ -454,7 +455,7 @@ def test_las_acciones_del_panel_quedan_con_usuario_y_fecha(app, admin, db):
     assert acciones(db, "perfil_cambiado")[-1] == (uid, f"usuario={otro} comision->admin")
     assert acciones(db, "exportacion_excel")[-1][0] == uid
     fecha = db.execute("SELECT created_at FROM admin_audit ORDER BY id DESC LIMIT 1").fetchone()[0]
-    assert len(fecha) == 19 and fecha[4] == "-"
+    assert datetime.fromisoformat(fecha).tzinfo is not None  # ISO 8601 con zona horaria
 
 
 def test_el_ingreso_y_la_decision_quedan_registrados(app, db):

@@ -1,12 +1,15 @@
 """Rutas administrativas críticas (QA-01): restricciones, carga del Estatuto y configuración; y los
 requisitos RF-03 (respuesta única al validar) y RF-09 (cada asociado ve solo sus confirmaciones)."""
+import hashlib
 import io
 import shutil
 
 import pytest
 
 from conftest import CSRF, nuevo_cliente
-from test_app import CAMPOS_REFERENCIA, base, enviar, ingresar, no_bloqueados, referencia  # noqa: F401 (fixtures)
+from test_app import (  # noqa: F401 (fixtures)
+    CAMPOS_REFERENCIA, base, enviar, ingresar, no_bloqueados, proponer, referencia,
+)
 
 
 def acciones(db, accion):
@@ -86,17 +89,24 @@ def estatuto_temporal(app, tmp_path, monkeypatch):
     """Rutas del Estatuto en una carpeta temporal: la carga real no toca data/ del proyecto."""
     pdf = tmp_path / "estatuto.pdf"
     shutil.copy(app.STATUTE_PDF, pdf)
+    shutil.copy(app.STATUTE_STRUCTURE, tmp_path / "estatuto_structure.json")
     monkeypatch.setattr(app, "DATA_DIR", tmp_path)
     monkeypatch.setattr(app, "STATUTE_PDF", pdf)
     monkeypatch.setattr(app, "STATUTE_STRUCTURE", tmp_path / "estatuto_structure.json")
     monkeypatch.setattr(app, "PAGE_IMAGES_DIR", tmp_path / "pages")
+    monkeypatch.setattr(app, "STATUTE_VERSIONS_DIR", tmp_path / "versiones")
     return pdf
 
 
-def subir_estatuto(admin, contenido, nombre="estatuto.pdf"):
-    return admin.post("/admin/estatuto/cargar", data={
-        "_csrf_token": CSRF, "estatuto": (io.BytesIO(contenido), nombre),
-    }, content_type="multipart/form-data", follow_redirects=True)
+def subir_estatuto(admin, contenido, nombre="estatuto.pdf", confirmar=True):
+    datos = {"_csrf_token": CSRF, "estatuto": (io.BytesIO(contenido), nombre)}
+    if confirmar:
+        datos["confirmar_reemplazo"] = "on"
+    return admin.post("/admin/estatuto/cargar", data=datos, content_type="multipart/form-data", follow_redirects=True)
+
+
+def version_vigente(db):
+    return db.execute("SELECT id, sha256, origen, cargado_por FROM statute_versions WHERE vigente = 1").fetchone()
 
 
 @pytest.mark.parametrize("contenido, nombre, error", [
@@ -111,16 +121,78 @@ def test_un_archivo_invalido_no_reemplaza_el_estatuto(admin, estatuto_temporal, 
     assert list(estatuto_temporal.parent.glob("tmp*.pdf")) == []  # sin temporales huérfanos
 
 
-def test_cargar_el_estatuto_lo_procesa(app, admin, db, estatuto_temporal):
-    contenido = estatuto_temporal.read_bytes()
+def test_cargar_el_estatuto_lo_procesa_y_registra_la_version(app, admin, db, estatuto_temporal):
+    contenido = estatuto_temporal.read_bytes() + b"\n% copia de prueba\n"  # otra huella: versión nueva
     estatuto_temporal.unlink()
     html = subir_estatuto(admin, contenido).get_data(as_text=True)
-    assert "Estatuto actualizado correctamente: 100 artículos" in html
+    version = version_vigente(db)
+    assert f"Estatuto actualizado correctamente (versión {version[0]}): 100 artículos" in html
     assert estatuto_temporal.read_bytes() == contenido
     with app.app.app_context():
         assert app.load_structure()["article_count"] == 100
     assert any(app.PAGE_IMAGES_DIR.glob("page_*.png"))
-    assert acciones(db, "estatuto_cargado")[-1] == ("articulos=100",)
+    assert version[1] == hashlib.sha256(contenido).hexdigest() and version[2] == "carga" and version[3]
+    assert (app.STATUTE_VERSIONS_DIR / f"{version[1]}.pdf").read_bytes() == contenido
+    assert acciones(db, "estatuto_cargado")[-1][0].startswith(f"version={version[0]} articulos=100 propuestas_existentes=")
+
+
+def test_con_propuestas_el_reemplazo_exige_confirmacion(admin, db, estatuto_temporal, base, referencia):
+    original = estatuto_temporal.read_bytes()
+    total = db.execute("SELECT COUNT(*) FROM proposals").fetchone()[0]
+    assert total
+    html = subir_estatuto(admin, original + b"\n% otra\n", confirmar=False).get_data(as_text=True)
+    assert f"Hay {total} propuestas registradas" in html and "marque la confirmación" in html
+    assert estatuto_temporal.read_bytes() == original
+
+
+def test_las_propuestas_conservan_la_version_sobre_la_que_se_hicieron(app, admin, db, estatuto_temporal, base, referencia):
+    antes = version_vigente(db)[0]
+    c = nuevo_cliente(app)
+    ingresar(c, "111", "2015-06-15")
+    anterior = proponer(c, referencia)
+    assert db.execute("SELECT statute_version_id FROM proposals WHERE id = ?", (anterior,)).fetchone()[0] == antes
+
+    subir_estatuto(admin, estatuto_temporal.read_bytes() + b"\n% version nueva\n")
+    nueva = version_vigente(db)[0]
+    assert nueva != antes
+    ultima = proponer(c, referencia)
+    versiones = dict(db.execute("SELECT id, statute_version_id FROM proposals WHERE id IN (?, ?)", (anterior, ultima)))
+    assert versiones == {anterior: antes, ultima: nueva}
+
+    detalle = admin.get(f"/admin/propuestas/{anterior}").get_data(as_text=True)
+    assert f"/admin/estatuto/versiones/{antes}.pdf" in detalle
+    panel = admin.get("/admin/dashboard").get_data(as_text=True)
+    assert f"Ver PDF de la versión {nueva}" in panel and f"Ver PDF de la versión {antes}" in panel
+
+
+def test_el_pdf_de_una_version_se_descarga_desde_el_panel(app, admin, db, estatuto_temporal):
+    subir_estatuto(admin, estatuto_temporal.read_bytes() + b"\n% para descargar\n")
+    vid, sha = version_vigente(db)[:2]
+    r = admin.get(f"/admin/estatuto/versiones/{vid}.pdf")
+    assert r.status_code == 200 and r.mimetype == "application/pdf"
+    assert hashlib.sha256(r.get_data()).hexdigest() == sha
+    assert admin.get("/admin/estatuto/versiones/999999.pdf").status_code == 404
+    assert nuevo_cliente(app).get(f"/admin/estatuto/versiones/{vid}.pdf").status_code == 302
+
+
+def test_avisa_los_textos_no_editables_que_no_estan_en_el_estatuto_nuevo(admin, db, estatuto_temporal):
+    db.execute(
+        "INSERT INTO statute_restrictions (articulo, mensaje, active) VALUES ('999', 'Artículo inexistente', 1)"
+    )
+    db.commit()
+    try:
+        html = subir_estatuto(admin, estatuto_temporal.read_bytes()).get_data(as_text=True)
+        assert "textos no editables activos no se encuentran en el Estatuto nuevo" in html
+    finally:
+        db.execute("UPDATE statute_restrictions SET active = 0 WHERE articulo = '999'")
+        db.commit()
+
+
+def test_al_arrancar_registra_un_pdf_cambiado_fuera_del_panel(app, db, estatuto_temporal):
+    estatuto_temporal.write_bytes(estatuto_temporal.read_bytes() + b"\n% cambiado en el servidor\n")
+    vid = app.sincronizar_version_estatuto()
+    assert vid and version_vigente(db)[:3] == (vid, hashlib.sha256(estatuto_temporal.read_bytes()).hexdigest(), "servidor")
+    assert app.sincronizar_version_estatuto() is None  # sin cambios: no registra otra
 
 
 # --- Configuración ---------------------------------------------------------------

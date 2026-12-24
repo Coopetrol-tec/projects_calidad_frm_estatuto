@@ -34,7 +34,7 @@
                 {% if u.activo %}<span class="state-tag state-tag--aceptada">Activo</span>{% else %}<span class="state-tag state-tag--rechazada">Inactivo</span>{% endif %}
                 {% if not u.tiene_clave %}<small>Sin contraseña aún</small>{% endif %}
               </td>
-              <td>{{ u.last_login_at.replace('T',' ') if u.last_login_at else '—' }}</td>
+              <td>{{ u.last_login_at|fecha if u.last_login_at else '—' }}</td>
               <td>
                 <div class="row-actions">
                   {% if u.activo %}

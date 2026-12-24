@@ -75,7 +75,7 @@ jobs:
         run: python -m pip_audit --disable-pip -r requirements.lock -r requirements-dev.lock
 
       - name: Análisis estático de seguridad (bandit)
-        run: python -m bandit -q -r app.py notificaciones.py serve.py utils -ll
+        run: python -m bandit -q -r app.py migraciones.py notificaciones.py serve.py utils -ll
 
       - name: Compilar código Python
         run: python -m compileall -q app.py notificaciones.py seguridad.py serve.py utils
@@ -102,7 +102,7 @@ jobs:
         run: pwsh -NoProfile -File tests/probar-despliegue.ps1
 
       - name: Ejecutar pruebas (cobertura mínima 75 %)
-        run: python -m pytest -q --cov=app --cov=notificaciones --cov=utils --cov-report=term --cov-fail-under=75 tests
+        run: python -m pytest -q --cov=app --cov=migraciones --cov=notificaciones --cov=utils --cov-report=term --cov-fail-under=75 tests
 
       - name: Ejecutar pruebas con PostgreSQL
         env:

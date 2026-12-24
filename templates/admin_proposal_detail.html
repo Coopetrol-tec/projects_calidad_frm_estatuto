@@ -12,14 +12,14 @@
       <dl class="detail-list">
         <dt>Cédula</dt><dd>{{ proposal.cedula }}</dd>
         <dt>Nombre</dt><dd>{{ proposal.nombre }}</dd>
-        <dt>Fecha</dt><dd>{{ proposal.created_at.replace('T',' ') }}</dd>
+        <dt>Fecha</dt><dd>{{ proposal.created_at|fecha }}</dd>
         {% if proposal.modalidad_propuesta %}<dt>Modalidad</dt><dd>{{ proposal.modalidad_propuesta }}</dd>{% endif %}
         {% if proposal.grupo_propuesta %}<dt>Grupo</dt><dd>{{ proposal.grupo_propuesta }}</dd>{% endif %}
       </dl>
     </section>
     <section class="light-card">
       <span class="card-kicker">REFERENCIA</span><h2>Apartado seleccionado</h2>
-      <dl class="detail-list"><dt>Capítulo</dt><dd>{{ proposal.capitulo or '—' }}</dd><dt>Artículo</dt><dd>{{ proposal.articulo or '—' }}</dd><dt>Parágrafo</dt><dd>{{ proposal.paragrafo or '—' }}</dd><dt>Numeral</dt><dd>{{ proposal.numeral or '—' }}</dd><dt>Literal</dt><dd>{{ proposal.literal or '—' }}</dd><dt>Página</dt><dd>{{ proposal.pagina or '—' }}</dd><dt>Tipo</dt><dd>{{ proposal.tipo_cambio }}</dd></dl>
+      <dl class="detail-list"><dt>Capítulo</dt><dd>{{ proposal.capitulo or '—' }}</dd><dt>Artículo</dt><dd>{{ proposal.articulo or '—' }}</dd><dt>Parágrafo</dt><dd>{{ proposal.paragrafo or '—' }}</dd><dt>Numeral</dt><dd>{{ proposal.numeral or '—' }}</dd><dt>Literal</dt><dd>{{ proposal.literal or '—' }}</dd><dt>Página</dt><dd>{{ proposal.pagina or '—' }}</dd><dt>Tipo</dt><dd>{{ proposal.tipo_cambio }}</dd><dt>Versión del Estatuto</dt><dd>{% if version %}<a href="{{ url_for('admin_statute_version_pdf', version_id=version.id) }}" target="_blank" rel="noopener">#{{ version.id }} · {{ version.cargado_at|fecha }}</a>{% else %}Sin registrar{% endif %}</dd></dl>
     </section>
     <section class="light-card detail-span"><span class="card-kicker">TEXTO IDENTIFICADO</span><h2>Referencia del Estatuto</h2><p class="preserve-lines">{{ proposal.referencia_texto or 'Sin texto capturado.' }}</p></section>
     <section class="light-card detail-span"><span class="card-kicker">RECOMENDACIÓN</span><h2>Cambio propuesto</h2><p class="preserve-lines">{{ proposal.propuesta }}</p></section>
@@ -33,7 +33,7 @@
       <dl class="detail-list">
         {% if proposal.estado_at %}
         <dt>Observaciones</dt><dd class="preserve-lines">{{ proposal.estado_observacion }}</dd>
-        <dt>Decidido por</dt><dd>{{ proposal.estado_usuario }} · {{ proposal.estado_at.replace('T',' ') }}</dd>
+        <dt>Decidido por</dt><dd>{{ proposal.estado_usuario }} · {{ proposal.estado_at|fecha }}</dd>
         {% else %}
         <dt>Decisión</dt><dd>Aún no se ha registrado ninguna decisión.</dd>
         {% endif %}
@@ -55,7 +55,7 @@
           <tbody>
           {% for item in historial %}
             <tr>
-              <td>{{ item.created_at.replace('T',' ') }}</td>
+              <td>{{ item.created_at|fecha }}</td>
               <td><span class="state-tag state-tag--{{ item.estado }}">{{ ESTADOS.get(item.estado, item.estado) }}</span>{% if item.unifica_con %}<small>con {{ item.unifica_con }}</small>{% endif %}</td>
               <td class="preserve-lines">{{ item.observacion }}</td>
               <td>{{ item.usuario_nombre }}</td>

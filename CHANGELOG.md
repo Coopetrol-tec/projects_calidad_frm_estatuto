@@ -6,6 +6,27 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 
 ## Sin publicar
 
+- **Migraciones versionadas del esquema** (`migraciones.py`, tabla `schema_migrations`): se aplican
+  al arrancar, una sola vez, en una transacción y con bloqueo. Si una falla, la base queda como
+  estaba y la aplicación no arranca, así que `actualizar.ps1` conserva la versión anterior.
+- **Integridad en la base**:
+  - claves foráneas en decisiones, uniones, enlaces de acceso y auditoría;
+  - valores permitidos (`CHECK`) para estados, tipo de solicitud y perfiles;
+  - índices para las consultas frecuentes.
+
+  Una restricción que los datos existentes no cumplen se omite con un aviso en el log, en lugar de
+  impedir el arranque.
+- **Fechas con zona horaria**: se guardan en ISO 8601 con desplazamiento
+  (`2026-12-24T10:30:00-05:00`). Las anteriores reciben el desplazamiento del servidor. En pantalla
+  y en Excel se muestran en hora local.
+- **Versiones del Estatuto**:
+  - cada PDF queda registrado con su huella SHA-256 y una copia en `data/versiones`;
+  - cada propuesta guarda la versión sobre la que se hizo, visible en el detalle (con enlace al
+    PDF de esa versión) y en el Excel;
+  - si ya hay propuestas, reemplazar el Estatuto exige confirmación;
+  - el panel avisa qué textos no editables ya no existen en el documento nuevo;
+  - al actualizar, el Estatuto vigente queda como primera versión y las propuestas existentes se
+    asocian a ella.
 - `deploy\probar-restauracion.ps1`: si PostgreSQL está en el mismo servidor, entra por `127.0.0.1`
   (antes usaba la dirección de `DATABASE_URL`, que `pg_hba.conf` no admite para `postgres`).
 - Los mensajes de las herramientas de PostgreSQL ya no salen con caracteres cambiados en Windows
