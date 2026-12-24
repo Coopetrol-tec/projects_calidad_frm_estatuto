@@ -34,6 +34,8 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
   - también se puede lanzar a mano con `python -m flask --app app reintentar-notificaciones`.
 - El listado de propuestas se pagina de 100 en 100, conservando la búsqueda y el filtro.
 - La estructura del Estatuto se lee una vez por cambio del archivo, no en cada petición.
+- El CI revisa el estilo y los errores frecuentes con `ruff` y los tipos con `mypy`
+  (configuración en `pyproject.toml`).
 - `deploy\probar-restauracion.ps1`: si PostgreSQL está en el mismo servidor, entra por `127.0.0.1`
   (antes usaba la dirección de `DATABASE_URL`, que `pg_hba.conf` no admite para `postgres`).
 - Los mensajes de las herramientas de PostgreSQL ya no salen con caracteres cambiados en Windows

@@ -40,6 +40,8 @@ El job **Pruebas** (obligatorio para fusionar en `develop` y en `main`) comprueb
 | Los `.lock` corresponden a `requirements*.txt` | se cambió un `.txt` sin regenerar su `.lock` |
 | `pip-audit` | alguna dependencia fijada tiene una vulnerabilidad conocida |
 | `bandit` | hay un hallazgo de seguridad de severidad media o alta en el código |
+| `ruff` | una regla de `pyproject.toml` no se cumple (errores frecuentes, imports, líneas de más de 120 caracteres) |
+| `mypy` | un tipo no es coherente en los módulos listados en `pyproject.toml` |
 | Scripts de despliegue | un `.sh` o `.ps1` no compila, o un `.ps1` con tildes no tiene BOM |
 | Hooks y cifrado de respaldos | el hook de un runner admite un trabajo que debe rechazar, o el cifrado no se descifra igual |
 | Pruebas (SQLite) | falla una prueba o la cobertura baja del 75 % |

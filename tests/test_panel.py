@@ -422,7 +422,7 @@ def test_excel_incluye_estado_unificacion_e_historial(app, admin, db):
     encabezados = [c.value for c in ws[1]]
     for titulo in ("Estado", "Observaciones de la decisión", "Unificada con", "Propuestas unificadas en esta"):
         assert titulo in encabezados
-    filas = {row[0]: dict(zip(encabezados, row)) for row in ws.iter_rows(min_row=2, values_only=True)}
+    filas = {row[0]: dict(zip(encabezados, row, strict=True)) for row in ws.iter_rows(min_row=2, values_only=True)}
     assert filas[pid]["Estado"] == "Unificada" and filas[pid]["Unificada con"] == f"#{destino}"
     assert filas[destino]["Propuestas unificadas en esta"] == f"#{pid}"
     assert filas[pid]["Observaciones de la decisión"].startswith("'=")  # sin inyección de fórmulas

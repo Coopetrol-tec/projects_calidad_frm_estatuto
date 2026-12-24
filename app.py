@@ -16,6 +16,7 @@ import time
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 import click
@@ -156,7 +157,8 @@ audit_log.info("Iniciando aplicación versión=%s", APP_VERSION)
 
 # Detrás de un proxy inverso (nginx/IIS) se respetan X-Forwarded-For/Proto/Host/Port.
 if _env_flag("BEHIND_PROXY", False):
-    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_port=1)
+    app.wsgi_app = ProxyFix(app.wsgi_app,  # type: ignore[method-assign]
+                            x_for=1, x_proto=1, x_host=1, x_port=1)
 
 
 app.permanent_session_lifetime = timedelta(minutes=30)
@@ -405,7 +407,7 @@ def save_setting(key: str, value: str):
 
 # La estructura (cientos de KB) se lee una vez por cambio del archivo, no en cada petición.
 # Quien la usa no la modifica: es compartida por todas las peticiones del proceso.
-_estructura_en_memoria = {"clave": None, "valor": None}
+_estructura_en_memoria: dict[str, Any] = {"clave": None, "valor": None}
 
 
 def load_structure():
@@ -447,11 +449,11 @@ def map_statute_references(old_items, new_items) -> dict:
     """Relaciona cada referencia de la estructura anterior con la del ítem que ocupa su misma
     posición (página e inicio de la zona) en la nueva. Devuelve {clave anterior: valores nuevos}
     solo para las que cambian. Una clave anterior con más de un destino es ambigua y se omite."""
-    nuevos_por_pagina = {}
+    nuevos_por_pagina: dict[int, list[dict]] = {}
     for item in new_items:
         if not item.get("continuation") and item.get("region"):
             nuevos_por_pagina.setdefault(item["page"], []).append(item)
-    destinos = {}
+    destinos: dict[tuple, set[tuple]] = {}
     for old in old_items:
         candidatos = nuevos_por_pagina.get(old.get("page"))
         if old.get("continuation") or not old.get("region") or not candidatos:
@@ -464,7 +466,7 @@ def map_statute_references(old_items, new_items) -> dict:
     for clave, opciones in destinos.items():
         if len(opciones) == 1:
             valores = next(iter(opciones))
-            if _ref_key(dict(zip(REF_FIELDS, valores))) != clave:
+            if _ref_key(dict(zip(REF_FIELDS, valores, strict=True))) != clave:
                 mapping[clave] = valores
     return mapping
 
@@ -487,7 +489,7 @@ def migrate_statute_references(mapping, conn=None) -> dict:
                 if nuevos:
                     _direct_execute(
                         conn,
-                        f"UPDATE {tabla} SET capitulo = ?, articulo = ?, paragrafo = ?, numeral = ?, literal = ? WHERE id = ?",  # nosec B608
+                        f"UPDATE {tabla} SET capitulo = ?, articulo = ?, paragrafo = ?, numeral = ?, literal = ? WHERE id = ?",  # nosec B608  # noqa: E501
                         (*nuevos, fila["id"]),
                     )
                     totales[tabla] += 1
@@ -922,7 +924,7 @@ class AttemptLimiter:
         self.max_block = max(window_seconds, max_block_seconds)
 
     def _clave(self, key) -> str:
-        mensaje = f"{self.ambito}:{key}".encode("utf-8")
+        mensaje = f"{self.ambito}:{key}".encode()
         return hmac.new(app.config["SECRET_KEY"].encode("utf-8"), mensaje, hashlib.sha256).hexdigest()
 
     def remaining(self, key) -> int:
@@ -947,7 +949,8 @@ class AttemptLimiter:
             _direct_execute(
                 db,
                 """
-                INSERT INTO limites_intentos (ambito, clave, fallos, ventana_inicio, bloqueos, bloqueado_hasta, actualizado)
+                INSERT INTO limites_intentos
+                    (ambito, clave, fallos, ventana_inicio, bloqueos, bloqueado_hasta, actualizado)
                 VALUES (?, ?, 1, ?, 0, 0, ?)
                 ON CONFLICT (ambito, clave) DO UPDATE SET
                     fallos = CASE WHEN ? - limites_intentos.ventana_inicio > ? THEN 1
@@ -1049,9 +1052,14 @@ def _associate_header_indexes(header):
     aliases = {
         "cedula": {"cedula", "cédula", "documento", "identificacion", "identificación", "numero_documento"},
         "nombre": {"nombre", "nombres", "nombre_completo", "nombres_apellidos", "nombres y apellidos"},
-        "fecha_expedicion": {"fecha_expedicion", "fecha expedicion", "fecha de expedicion", "fecha_expedición", "fecha de expedición"},
+        "fecha_expedicion": {
+            "fecha_expedicion", "fecha expedicion", "fecha de expedicion", "fecha_expedición", "fecha de expedición",
+        },
         # Opcional: si no viene, se conserva el correo ya cargado.
-        "correo": {"correo", "correo_electronico", "correo electronico", "correo electrónico", "correo_electrónico", "email", "e-mail", "mail"},
+        "correo": {
+            "correo", "correo_electronico", "correo electronico", "correo electrónico", "correo_electrónico",
+            "email", "e-mail", "mail",
+        },
     }
     result = {}
     for field, choices in aliases.items():
@@ -1068,6 +1076,14 @@ def _associate_header_indexes(header):
     return result
 
 
+def _fila_asociado(row, idx):
+    def valor(campo):
+        pos = idx.get(campo)
+        return row[pos] if pos is not None and pos < len(row) else None
+
+    return {campo: valor(campo) for campo in ("cedula", "nombre", "fecha_expedicion", "correo")}
+
+
 def _read_csv_associates(file_storage):
     raw = file_storage.read()
     text = raw.decode("utf-8-sig", errors="replace")
@@ -1082,18 +1098,7 @@ def _read_csv_associates(file_storage):
     except StopIteration:
         return []
     idx = _associate_header_indexes(header)
-    rows = []
-    for row in reader:
-        def value(field):
-            pos = idx.get(field)
-            return row[pos] if pos is not None and pos < len(row) else None
-        rows.append({
-            "cedula": value("cedula"),
-            "nombre": value("nombre"),
-            "fecha_expedicion": value("fecha_expedicion"),
-            "correo": value("correo"),
-        })
-    return rows
+    return [_fila_asociado(row, idx) for row in reader]
 
 
 def _read_excel_associates(file_storage):
@@ -1105,22 +1110,9 @@ def _read_excel_associates(file_storage):
     except StopIteration:
         return []
     idx = _associate_header_indexes(header)
-    rows = []
-    for row in iterator:
-        def value(field):
-            pos = idx.get(field)
-            return row[pos] if pos is not None and pos < len(row) else None
-        rows.append({
-            "cedula": value("cedula"),
-            "nombre": value("nombre"),
-            "fecha_expedicion": value("fecha_expedicion"),
-            "correo": value("correo"),
-        })
-    return rows
+    return [_fila_asociado(row, idx) for row in iterator]
 
 
-
-# Campos agregados al formulario de propuestas (nombres fijos, no provienen del usuario).
 ROL_ADMIN = "admin"
 ROL_COMISION = "comision"
 ROLES = {ROL_ADMIN: "Administrador", ROL_COMISION: "Comisión"}
@@ -1133,7 +1125,7 @@ def parse_admin_iniciales(texto):
     Los nombres y correos de los administradores no van en el código (el repositorio es
     público): se definen en el .env de cada servidor.
     """
-    resultado = []
+    resultado: list[tuple[str, str]] = []
     for posicion, parte in enumerate(re.split(r"[;\n]", texto or ""), start=1):
         parte = parte.strip()
         if not parte:
@@ -1169,7 +1161,9 @@ def seed_admin_users(entradas, conn=None):
                 (nombre, correo, ROL_ADMIN, ahora),
             )
             creados += max(cur.rowcount, 0)
-        cur = _direct_execute(conn, "SELECT COUNT(*) AS total FROM admin_users WHERE activo = 1 AND rol = ?", (ROL_ADMIN,))
+        cur = _direct_execute(
+            conn, "SELECT COUNT(*) AS total FROM admin_users WHERE activo = 1 AND rol = ?", (ROL_ADMIN,)
+        )
         fila = cur.fetchone()
         activos = int(fila["total"] if hasattr(fila, "keys") else fila[0])
         conn.commit()
@@ -1325,6 +1319,12 @@ GRUPOS_PROPUESTA = ("Consejo de Administración", "Agencia", "Administración")
 MAX_PROPUESTA = 10000
 # Propuestas por cédula en un mismo día: acota el abuso sin afectar el uso normal.
 MAX_PROPUESTAS_DIA = 30
+INSERTAR_PROPUESTA = (
+    "INSERT INTO proposals (cedula, nombre, capitulo, articulo, paragrafo, numeral, literal, pagina, "
+    "referencia_texto, tipo_cambio, propuesta, consentimiento_at, created_at, justificacion, "
+    "modalidad_propuesta, grupo_propuesta, statute_version_id) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
 # Tope de cada campo de la referencia (capítulo, artículo, ...): solo descarta valores manipulados.
 # Los títulos de capítulo incluyen el nombre completo: el del Capítulo VIII mide 69 caracteres.
 MAX_CAMPO_REFERENCIA = 200
@@ -1365,7 +1365,7 @@ def proposal():
         referencia_texto = (request.form.get("referencia_texto") or "").strip()
         justificacion = (request.form.get("justificacion") or "").strip()
         modalidad_propuesta = (request.form.get("modalidad_propuesta") or "").strip()
-        grupo_propuesta = (request.form.get("grupo_propuesta") or "").strip()
+        grupo_propuesta: str | None = (request.form.get("grupo_propuesta") or "").strip()
 
         errors = []
         reference = {"capitulo": capitulo, "articulo": articulo, "paragrafo": paragrafo,
@@ -1429,34 +1429,18 @@ def proposal():
             pagina = int(pagina_raw) if pagina_raw.isdigit() else None
             version_id = version_vigente_id()
 
+            valores = (
+                cedula, nombre, capitulo, articulo, paragrafo, numeral, literal,
+                pagina, referencia_texto, tipo_cambio, propuesta_texto,
+                consentimiento_at, created_at, justificacion, modalidad_propuesta, grupo_propuesta,
+                version_id,
+            )
             if USE_POSTGRES:
-                cur = execute(
-                    '\n                    INSERT INTO proposals (cedula, nombre, capitulo, articulo, paragrafo, numeral, literal, pagina, referencia_texto, tipo_cambio, propuesta, consentimiento_at, created_at, justificacion, modalidad_propuesta, grupo_propuesta, statute_version_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n                    RETURNING id\n                    ',
-                    (
-                        cedula, nombre, capitulo, articulo, paragrafo, numeral, literal,
-                        pagina, referencia_texto, tipo_cambio, propuesta_texto,
-                        consentimiento_at, created_at,
-                        justificacion,
-                        modalidad_propuesta,
-                        grupo_propuesta,
-                        version_id),
-                    commit=False,
-                )
+                cur = execute(INSERTAR_PROPUESTA + " RETURNING id", valores, commit=False)
                 proposal_id = cur.fetchone()["id"]
                 get_db().commit()
             else:
-                cur = execute(
-                    '\n                    INSERT INTO proposals (cedula, nombre, capitulo, articulo, paragrafo, numeral, literal, pagina, referencia_texto, tipo_cambio, propuesta, consentimiento_at, created_at, justificacion, modalidad_propuesta, grupo_propuesta, statute_version_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n                    ',
-                    (
-                        cedula, nombre, capitulo, articulo, paragrafo, numeral, literal,
-                        pagina, referencia_texto, tipo_cambio, propuesta_texto,
-                        consentimiento_at, created_at,
-                        justificacion,
-                        modalidad_propuesta,
-                        grupo_propuesta,
-                        version_id),
-                )
-                proposal_id = cur.lastrowid
+                proposal_id = execute(INSERTAR_PROPUESTA, valores).lastrowid
 
             registrar_propuesta_en_sesion(miembro, proposal_id)
 
@@ -1705,7 +1689,9 @@ def _ciclo_reintentos():
         try:
             resumen = reintentar_notificaciones()
             if resumen["enviadas"] or resumen["fallidas"]:
-                audit_log.info("Reintento de notificaciones enviadas=%s fallidas=%s", resumen["enviadas"], resumen["fallidas"])
+                audit_log.info(
+                    "Reintento de notificaciones enviadas=%s fallidas=%s", resumen["enviadas"], resumen["fallidas"]
+                )
         except Exception:
             audit_log.exception("Error en el reintento periódico de notificaciones")
 
@@ -1827,7 +1813,9 @@ def admin_forgot():
         recuperacion_ip_limiter.register_failure(ip)
         if correo:
             recuperacion_correo_limiter.register_failure(correo)
-            row = fetchone("SELECT id, nombre, correo, activo, password_hash FROM admin_users WHERE correo = ?", (correo,))
+            row = fetchone(
+                "SELECT id, nombre, correo, activo, password_hash FROM admin_users WHERE correo = ?", (correo,)
+            )
             if row and int(row["activo"]) == 1:
                 motivo = "recuperacion" if row["password_hash"] else "activacion"
                 problema = enviar_enlace_clave(dict(row), motivo)
@@ -1907,7 +1895,10 @@ def admin_set_password():
                 raise
             # Quien tiene el enlace es dueño del correo: se levanta el bloqueo por intentos fallidos.
             admin_correo_limiter.reset(info["correo"])
-            audit_log.info("Contraseña definida con enlace usuario=%s motivo=%s ip=%s", info["user_id"], info["motivo"], client_ip())
+            audit_log.info(
+                "Contraseña definida con enlace usuario=%s motivo=%s ip=%s",
+                info["user_id"], info["motivo"], client_ip(),
+            )
             registrar_accion("clave_definida_con_enlace", f"motivo={info['motivo']}", usuario_id=info["user_id"])
             session.clear()
             flash("Contraseña guardada. Ya puede ingresar con su correo y la nueva contraseña.", "success")
@@ -2003,7 +1994,9 @@ def admin_create_user():
     audit_log.info("Usuario del panel creado usuario=%s rol=%s por=%s", nuevo["id"], rol, current_admin()["id"])
     registrar_accion("usuario_creado", f"usuario={nuevo['id']} rol={rol}")
     problema = enviar_enlace_clave(nuevo, "activacion")
-    _avisar_envio(problema, f"Usuario creado. Enviamos a {correo} el enlace para crear su contraseña (vence en 1 hora).")
+    _avisar_envio(
+        problema, f"Usuario creado. Enviamos a {correo} el enlace para crear su contraseña (vence en 1 hora)."
+    )
     return redirect(url_for("admin_users"))
 
 
@@ -2041,9 +2034,15 @@ def admin_user_active(user_id):
         flash("No puede desactivarse a sí mismo.", "error")
     else:
         ahora = _ahora()
-        execute("UPDATE admin_users SET activo = ?, updated_at = ? WHERE id = ?", (1 if activo else 0, ahora, user_id), commit=False)
+        execute(
+            "UPDATE admin_users SET activo = ?, updated_at = ? WHERE id = ?",
+            (1 if activo else 0, ahora, user_id), commit=False,
+        )
         if not activo:  # sus enlaces pendientes dejan de servir
-            execute("UPDATE admin_password_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL", (ahora, user_id), commit=False)
+            execute(
+                "UPDATE admin_password_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
+                (ahora, user_id), commit=False,
+            )
         get_db().commit()
         audit_log.info("Usuario %s usuario=%s por=%s", "activado" if activo else "desactivado", user_id, yo["id"])
         registrar_accion("usuario_activado" if activo else "usuario_desactivado", f"usuario={user_id}")
@@ -2093,12 +2092,9 @@ def admin_dashboard():
             "SELECT COUNT(*) AS total FROM (SELECT cedula FROM proposals GROUP BY cedula HAVING COUNT(*) > 1) t"
         )["total"]),
     }
-    recent = fetchall(
-        "SELECT id, cedula, nombre, articulo, paragrafo, tipo_cambio, estado, created_at FROM proposals ORDER BY id DESC LIMIT 10"
-    )
-    dashboard_proposals = fetchall(
-        "SELECT id, cedula, nombre, articulo, paragrafo, tipo_cambio, estado, created_at FROM proposals ORDER BY id DESC LIMIT 250"
-    )
+    columnas = "id, cedula, nombre, articulo, paragrafo, tipo_cambio, estado, created_at"
+    recent = fetchall(f"SELECT {columnas} FROM proposals ORDER BY id DESC LIMIT 10")  # nosec B608
+    dashboard_proposals = fetchall(f"SELECT {columnas} FROM proposals ORDER BY id DESC LIMIT 250")  # nosec B608
     structure = load_structure()
     restrictions = get_statute_restrictions()
     versiones = fetchall(
@@ -2396,10 +2392,12 @@ def admin_load_statute():
         conn.commit()
         audit_log.info("Estatuto reemplazado ip=%s version=%s articulos=%s", client_ip(), version_id, articulos)
         registrar_accion(
-            "estatuto_cargado", f"version={version_id} articulos={articulos} propuestas_existentes={propuestas_existentes}"
+            "estatuto_cargado",
+            f"version={version_id} articulos={articulos} propuestas_existentes={propuestas_existentes}",
         )
         flash(
-            f"Estatuto actualizado correctamente (versión {version_id}): {articulos} artículos y {zonas} zonas seleccionables.",
+            f"Estatuto actualizado correctamente (versión {version_id}): {articulos} artículos "
+            f"y {zonas} zonas seleccionables.",
             "success",
         )
         sin_referencia = [r for r in get_statute_restrictions() if not _structure_has_reference(result, r)]
@@ -2469,7 +2467,8 @@ def admin_proposals():
     estado = request.args.get("estado") or ""
     if estado not in ESTADOS:
         estado = ""
-    condiciones, params = [], []
+    condiciones: list[str] = []
+    params: list[str | int] = []
     if q:
         term = f"%{q.lower()}%"
         busqueda = "LOWER(cedula) LIKE ? OR LOWER(nombre) LIKE ? OR LOWER(articulo) LIKE ? OR LOWER(propuesta) LIKE ?"
@@ -2492,7 +2491,7 @@ def admin_proposals():
         f"FROM proposals {where} ORDER BY id DESC LIMIT ? OFFSET ?"  # nosec B608
     )
     rows = fetchall(consulta, (*params, PROPUESTAS_POR_PAGINA, (pagina - 1) * PROPUESTAS_POR_PAGINA))
-    conteo = {key: 0 for key in ESTADOS}
+    conteo = dict.fromkeys(ESTADOS, 0)
     for row in fetchall("SELECT estado, COUNT(*) AS total FROM proposals GROUP BY estado"):
         if row["estado"] in conteo:
             conteo[row["estado"]] = int(row["total"])
@@ -2672,7 +2671,8 @@ def admin_proposal_decide(proposal_id):
     )
     registrar_accion(
         "decision_propuesta",
-        f"propuesta={proposal_id} {actual['estado']}->{decision}" + (f" unifica_con={unifica_txt}" if unifica_txt else ""),
+        f"propuesta={proposal_id} {actual['estado']}->{decision}"
+        + (f" unifica_con={unifica_txt}" if unifica_txt else ""),
         usuario_id=user["id"],
     )
     detalle = f" con {unifica_txt}" if unifica_txt else ""
@@ -2753,7 +2753,8 @@ def admin_export():
     for decision in historial:
         fila(ws_historial, [
             decision["proposal_id"], ESTADOS.get(decision["estado"], decision["estado"]),
-            decision["observacion"], decision["unifica_con"], decision["usuario_nombre"], fecha_legible(decision["created_at"], True),
+            decision["observacion"], decision["unifica_con"], decision["usuario_nombre"],
+            fecha_legible(decision["created_at"], True),
         ])
     ajustar(ws_historial, {"A": 11, "B": 14, "C": 80, "D": 18, "E": 30, "F": 22})
 
@@ -2821,7 +2822,8 @@ def restablecer_admin(correo, nombre):
             )
             user_id = _direct_execute(conn, "SELECT id FROM admin_users WHERE correo = ?", (correo_n,)).fetchone()["id"]
         _direct_execute(
-            conn, "UPDATE admin_password_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL", (ahora, user_id),
+            conn, "UPDATE admin_password_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
+            (ahora, user_id),
         )
         _direct_execute(
             conn,

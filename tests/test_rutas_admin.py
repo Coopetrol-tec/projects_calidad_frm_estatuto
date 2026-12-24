@@ -8,7 +8,13 @@ import pytest
 
 from conftest import CSRF, nuevo_cliente
 from test_app import (  # noqa: F401 (fixtures)
-    CAMPOS_REFERENCIA, base, enviar, ingresar, no_bloqueados, proponer, referencia,
+    CAMPOS_REFERENCIA,
+    base,
+    enviar,
+    ingresar,
+    no_bloqueados,
+    proponer,
+    referencia,
 )
 
 
@@ -66,7 +72,7 @@ def test_restriccion_bloquea_la_propuesta_y_al_retirarla_se_admite(app, admin, b
 
 @pytest.mark.parametrize("cambios, error", [
     ({"articulo": "999"}, "no coincide con el Estatuto vigente"),
-    ({k: "" for k in CAMPOS_REFERENCIA}, "Seleccione en el Estatuto"),
+    (dict.fromkeys(CAMPOS_REFERENCIA, ""), "Seleccione en el Estatuto"),
 ])
 def test_restriccion_invalida_no_se_guarda(admin, db, libre, cambios, error):
     antes = db.execute("SELECT COUNT(*) FROM statute_restrictions").fetchone()[0]
@@ -226,7 +232,10 @@ def test_rf03_documento_inexistente_y_fecha_errada_responden_igual(app, base):
     inexistente = ingresar(nuevo_cliente(app), "555555", "2015-06-15")
     fecha_errada = ingresar(nuevo_cliente(app), "111", "2001-01-01")
     assert inexistente.status_code == fecha_errada.status_code == 200
-    quitar_csrf = lambda html: "\n".join(l for l in html.splitlines() if "_csrf_token" not in l and "nonce" not in l)
+
+    def quitar_csrf(html):
+        return "\n".join(lin for lin in html.splitlines() if "_csrf_token" not in lin and "nonce" not in lin)
+
     assert quitar_csrf(inexistente.get_data(as_text=True)) == quitar_csrf(fecha_errada.get_data(as_text=True))
 
 

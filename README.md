@@ -62,7 +62,13 @@ $env:PRUEBAS_POSTGRES_URL = "postgresql://usuario@127.0.0.1:5432/base_de_pruebas
 python -m pytest -q tests_pg
 ```
 
-El CI ejecuta las dos, con cobertura mínima del 75 %, además de `bandit` y `pip-audit`.
+El CI ejecuta las dos, con cobertura mínima del 75 %, además de `bandit`, `pip-audit`, `ruff` y
+`mypy`. Las dos últimas se configuran en `pyproject.toml` y se corren igual en local:
+
+```powershell
+python -m ruff check .
+python -m mypy
+```
 
 ## 3. Acceso al panel
 

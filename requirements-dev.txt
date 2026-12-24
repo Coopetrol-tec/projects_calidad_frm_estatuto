@@ -6,5 +6,7 @@ pytest-cov>=6,<8
 aiosmtpd>=1.4,<2
 bandit>=1.8,<2
 pip-audit>=2.9,<3
+ruff>=0.8,<1
+mypy>=1.13,<2
 # uv: comprueba en el CI que los .lock corresponden a estos archivos.
 uv>=0.9,<1

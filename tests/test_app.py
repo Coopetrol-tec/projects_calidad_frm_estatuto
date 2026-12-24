@@ -456,7 +456,7 @@ def test_cinco_fallos_bloquean_la_cedula_en_cualquier_worker(app, base, db):
         assert "member_sid" not in s
     # El bloqueo está en la base (no en la memoria del proceso) y sin la cédula legible.
     filas = db.execute("SELECT clave FROM limites_intentos WHERE ambito = 'asociado_cedula'").fetchall()
-    assert filas and all("111" != f[0] and len(f[0]) == 64 for f in filas)
+    assert filas and all(f[0] != "111" and len(f[0]) == 64 for f in filas)
     with app.app.test_request_context():
         otro_worker = app.AttemptLimiter("asociado_cedula", 5, 15 * 60)
         assert otro_worker.is_blocked("111")

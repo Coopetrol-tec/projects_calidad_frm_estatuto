@@ -77,8 +77,15 @@ jobs:
       - name: Análisis estático de seguridad (bandit)
         run: python -m bandit -q -r app.py migraciones.py notificaciones.py serve.py utils -ll
 
+      # Reglas y módulos revisados en pyproject.toml.
+      - name: Estilo y errores frecuentes (ruff)
+        run: python -m ruff check --output-format=github .
+
+      - name: Tipos (mypy)
+        run: python -m mypy
+
       - name: Compilar código Python
-        run: python -m compileall -q app.py notificaciones.py seguridad.py serve.py utils
+        run: python -m compileall -q app.py migraciones.py notificaciones.py seguridad.py serve.py utils
 
       - name: Validar scripts de despliegue
         run: |

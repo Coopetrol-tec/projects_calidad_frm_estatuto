@@ -220,7 +220,7 @@ def _merge_same_baseline(lines, slot_start, slot_end, page_width):
     if not lines:
         return []
 
-    groups = []
+    groups: list[list[dict]] = []
     for line in sorted(lines, key=lambda x: (x["bbox"][1], x["bbox"][0])):
         y0 = line["bbox"][1]
         if not groups or abs(y0 - groups[-1][0]["bbox"][1]) > 2.2:
@@ -271,7 +271,7 @@ def _build_items(doc, markers):
     same statutory reference. This makes continuation text searchable and
     clickable while preserving the page where the user actually clicked.
     """
-    items = []
+    items: list[dict] = []
     current_chapter = ""
     current_article = ""
     current_paragraph = ""
@@ -432,7 +432,9 @@ def _build_items(doc, markers):
     return items
 
 
-def process_statute_pdf(pdf_path: str, json_output_path: str, images_dir: str, render_images: bool = True):
+def process_statute_pdf(
+    pdf_path: str | Path, json_output_path: str | Path, images_dir: str | Path, render_images: bool = True
+):
     """Genera la estructura (JSON) y las imágenes de página del Estatuto.
 
     Con render_images=False solo se regenera el JSON y se conservan las imágenes: sirve cuando

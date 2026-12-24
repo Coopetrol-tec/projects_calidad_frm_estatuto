@@ -311,7 +311,7 @@ def _restricciones_aplicables(ctx: Contexto) -> dict:
     """{tabla: [definiciones]} de las restricciones que los datos existentes ya cumplen. Las que no
     se cumplen se omiten con un aviso: un dato antiguo fuera de dominio no impide arrancar, y la
     restricción se puede agregar a mano después de corregirlo."""
-    por_tabla = {}
+    por_tabla: dict[str, list[str]] = {}
     for tabla, nombre, condicion in RESTRICCIONES_DOMINIO:
         malas = ctx.valor(f"SELECT COUNT(*) FROM {tabla} WHERE NOT ({condicion})")  # nosec B608
         if malas:
@@ -336,7 +336,8 @@ def _reconstruir_sqlite(ctx: Contexto, tabla: str, restricciones: list):
     foráneas desactivadas). Se conservan índices y disparadores."""
     sql = ctx.valor("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (tabla,))
     nueva = f"{tabla}__nueva"
-    sql = re.sub(r"^\s*CREATE\s+TABLE\s+(IF\s+NOT\s+EXISTS\s+)?[\"'`]?\w+[\"'`]?", f"CREATE TABLE {nueva}", sql, flags=re.I)
+    encabezado = r"^\s*CREATE\s+TABLE\s+(IF\s+NOT\s+EXISTS\s+)?[\"'`]?\w+[\"'`]?"
+    sql = re.sub(encabezado, f"CREATE TABLE {nueva}", sql, flags=re.I)
     cierre = sql.rstrip().rfind(")")
     sql = sql[:cierre].rstrip() + ",\n    " + ",\n    ".join(restricciones) + "\n)"
     anexos = [
