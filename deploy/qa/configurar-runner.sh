@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # Aísla el runner de GitHub Actions de QA (estatutos-qa) y deja instalado el despliegue.
 #
-# Uso, en el servidor de QA, con el clon en una versión que traiga este script:
-#   cd ~/estatutos-qa && sudo bash deploy/qa/configurar-runner.sh
+# Uso, en el servidor de QA, desde el clon de QA (su dueño es el usuario que despliega) y en una
+# versión que traiga este script:
+#   cd <clon de QA> && sudo bash deploy/qa/configurar-runner.sh
 #
 # Se puede repetir sin efectos adicionales. Qué hace:
 #   1. Crea el usuario de sistema estatutos-runner: sin contraseña ni shell, sin sudo y fuera
-#      del grupo docker. El runner corre con ese usuario, no con pqrs.
-#   2. Si el runner sigue en /home/pqrs/actions-runner-estatutos, lo mueve a
-#      /opt/actions-runner-estatutos y lo deja como propiedad de ese usuario.
-#   3. Instala como root, fuera del alcance del runner, el script de despliegue y el hook que
-#      valida cada trabajo antes de ejecutarlo.
-#   4. Permite a estatutos-runner (y ya no a pqrs) ejecutar con sudo solo el script de despliegue.
+#      del grupo docker. El runner corre con ese usuario, no con el dueño del clon.
+#   2. Si el runner sigue en ~/actions-runner-estatutos del dueño del clon (versión anterior), lo
+#      mueve a /opt/actions-runner-estatutos y lo deja como propiedad de ese usuario.
+#   3. Instala como root, fuera del alcance del runner, el script de despliegue (con la carpeta del
+#      clon y su dueño fijados) y el hook que valida cada trabajo antes de ejecutarlo.
+#   4. Permite a estatutos-runner (y a nadie más) ejecutar con sudo solo el script de despliegue.
 #   5. Reinstala el servicio del runner con ese usuario y lo inicia.
 # No se pide un token nuevo a GitHub: el runner conserva su registro.
 set -euo pipefail
@@ -19,13 +20,15 @@ set -euo pipefail
 RUNNER_USER="estatutos-runner"
 RUNNER_HOME="/var/lib/estatutos-runner"
 RUNNER_DIR="/opt/actions-runner-estatutos"
-RUNNER_DIR_ANTERIOR="/home/pqrs/actions-runner-estatutos"
-APP_DIR="/home/pqrs/estatutos-qa"
 DEPLOY="/usr/local/sbin/estatutos-qa-deploy"
 # El runner solo ejecuta hooks terminados en .sh, .ps1 o .js.
 HOOK="/usr/local/sbin/estatutos-qa-validar-trabajo.sh"
 SUDOERS="/etc/sudoers.d/estatutos-qa"
 ORIGEN="$(cd "$(dirname "$0")" && pwd)"
+# El clon de QA es el que contiene este script, y quien despliega es su dueño.
+APP_DIR="$(cd "$ORIGEN/../.." && pwd)"
+APP_USER="$(stat -c %U "$APP_DIR")"
+RUNNER_DIR_ANTERIOR="$(getent passwd "$APP_USER" | cut -d: -f6 || true)/actions-runner-estatutos"
 
 fallar() { echo "ERROR: $*" >&2; exit 1; }
 info() { echo "==> $*"; }
@@ -38,7 +41,10 @@ detener_servicio() {  # $1 = carpeta del runner
 
 # 1. Comprobaciones previas: no se cambia nada si alguna falla.
 [[ "$(id -u)" == "0" ]] || fallar "Ejecútelo con sudo: sudo bash deploy/qa/configurar-runner.sh"
-[[ "$ORIGEN" == "$APP_DIR/deploy/qa" ]] || fallar "Ejecútelo desde el clon $APP_DIR."
+[[ -d "$APP_DIR/.git" && -f "$APP_DIR/.env.qa" ]] || fallar "Ejecútelo desde el clon de QA (con .env.qa)."
+[[ "$APP_DIR" =~ ^/[A-Za-z0-9._/-]+$ ]] || fallar "La ruta del clon ($APP_DIR) tiene caracteres no admitidos."
+[[ "$APP_USER" =~ ^[a-z_][a-z0-9_-]*$ && "$APP_USER" != "root" && "$APP_USER" != "$RUNNER_USER" ]] \
+    || fallar "El clon debe pertenecer al usuario que despliega (no a root ni a $RUNNER_USER)."
 for f in estatutos-qa-deploy estatutos-qa-validar-trabajo.sh; do
     [[ -f "$ORIGEN/$f" ]] || fallar "Falta $ORIGEN/$f (actualice el clon)."
     bash -n "$ORIGEN/$f" || fallar "$f tiene errores de sintaxis."
@@ -81,7 +87,11 @@ chmod 750 "$RUNNER_DIR"
 
 # 4. Script de despliegue y hook: de root y fuera de la carpeta del runner.
 info "Instalando $DEPLOY y $HOOK"
-install -o root -g root -m 0755 "$ORIGEN/estatutos-qa-deploy" "$DEPLOY"
+desplegar="$(mktemp)"
+sed -e "s|@APP_DIR@|$APP_DIR|g" -e "s|@APP_USER@|$APP_USER|g" "$ORIGEN/estatutos-qa-deploy" > "$desplegar"
+bash -n "$desplegar" || { rm -f "$desplegar"; fallar "El script de despliegue generado tiene errores."; }
+install -o root -g root -m 0755 "$desplegar" "$DEPLOY"
+rm -f "$desplegar"
 install -o root -g root -m 0755 "$ORIGEN/estatutos-qa-validar-trabajo.sh" "$HOOK"
 rm -f /usr/local/sbin/estatutos-qa-validar-trabajo   # nombre anterior, sin extensión
 
@@ -119,5 +129,6 @@ grupos="$(id -nG "$RUNNER_USER")"
 [[ " $grupos " != *" docker "* && " $grupos " != *" sudo "* ]] || fallar "$RUNNER_USER sigue en docker o sudo."
 
 echo "Usuario del servicio: $(systemctl show -p User --value "$servicio") (grupos: $grupos)"
+echo "Despliegue:           $DEPLOY (clon $APP_DIR, usuario $APP_USER)"
 echo "Hook de validación:   $(grep '^ACTIONS_RUNNER_HOOK_JOB_STARTED=' "$envf" | cut -d= -f2)"
 info "Runner aislado. En GitHub (Settings → Actions → Runners) estatutos-qa debe aparecer como Idle."

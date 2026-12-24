@@ -181,3 +181,7 @@ docker exec estatutos python -m flask --app app reintentar-notificaciones   # en
 - No incluya datos reales de asociados, contraseñas ni nombres de administradores en el código,
   los issues, los PR ni los logs del CI: el repositorio es público.
 - La sesión del asociado se guarda en el servidor: la cookie no lleva su documento, nombre ni fecha.
+- Las direcciones, rutas y cuentas de los servidores tampoco van en el repositorio: se documentan
+  con marcadores (`<servidor de QA>`, `<carpeta del clon>`) y en producción son secretos del
+  entorno (ver [docs/FLUJO_CI_CD.md § 7](docs/FLUJO_CI_CD.md#7-variables-secretos-y-activación)).
+- Para reportar una vulnerabilidad, siga [SECURITY.md](SECURITY.md): reporte privado, nunca un issue.

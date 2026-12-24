@@ -5,4 +5,6 @@
 /Dockerfile*         @Coopetrol-tec
 /docker-compose*     @Coopetrol-tec
 /requirements*.txt   @Coopetrol-tec
+/requirements*.lock  @Coopetrol-tec
+/SECURITY.md         @Coopetrol-tec
 /serve.py            @Coopetrol-tec

@@ -7,7 +7,7 @@ Solo existen dos ramas:
 | Rama | Es | Se despliega en | Quién escribe |
 |---|---|---|---|
 | `main` | La versión estable, la única en producción | Producción (`https://sistemas.coopetrol.coop:8546/estatutos/`), con aprobación | Solo `Coopetrol-tec`, fusionando un PR desde `develop` |
-| `develop` | La versión en pruebas | QA (`http://192.168.252.59:8546/estatutos/`), automático | El equipo, por PR aprobado por `Coopetrol-tec`; `Coopetrol-tec` también con push directo |
+| `develop` | La versión en pruebas | QA (red interna), automático | El equipo, por PR aprobado por `Coopetrol-tec`; `Coopetrol-tec` también con push directo |
 
 No se pueden crear otras ramas en el repositorio (lo impide una regla): los colaboradores proponen
 sus cambios desde un fork.
@@ -218,7 +218,9 @@ workflow. Por eso cada runner tiene un **hook de inicio de trabajo** (variable
 de ejecutar cualquier job, comprueba repositorio, evento `push`, rama, workflow `ci.yml` de esa rama
 y nombre del job. Si algo no coincide, el job falla en *Set up runner* sin ejecutar nada.
 
-### 6.1 QA (Linux, servidor 192.168.252.59, usuario `pqrs`)
+### 6.1 QA (Linux)
+
+En el servidor de QA, como el usuario que despliega (dueño del clon `~/estatutos-qa`):
 
 ```bash
 cd ~/estatutos-qa
@@ -234,8 +236,11 @@ solo el SHA, trae ese commit **desde GitHub** (nunca de la carpeta del runner), 
 pertenece a `develop` y despliega con `deploy/qa.sh`. El hook es
 `/usr/local/sbin/estatutos-qa-validar-trabajo.sh` (el runner solo acepta hooks `.sh`, `.ps1` o `.js`).
 
-Si el runner ya estaba instalado (versión anterior: en `~/actions-runner-estatutos` con el usuario
-`pqrs`), o si cambian `deploy/qa/estatutos-qa-deploy` o `deploy/qa/estatutos-qa-validar-trabajo.sh`,
+`deploy/qa/estatutos-qa-deploy` es una plantilla: al instalarla, `configurar-runner.sh` le fija la
+carpeta del clon y su dueño, que toma del clon desde el que se ejecuta. No están en el repositorio.
+
+Si el runner ya estaba instalado (versión anterior: en `~/actions-runner-estatutos` del usuario que
+despliega), o si cambian `deploy/qa/estatutos-qa-deploy` o `deploy/qa/estatutos-qa-validar-trabajo.sh`,
 ejecute con el clon actualizado y sin un despliegue en curso:
 
 ```bash
@@ -248,12 +253,12 @@ repetir sin efectos adicionales y no pide un token nuevo.
 ### 6.2 Producción (Windows, PowerShell como Administrador)
 
 ```powershell
-cd C:\Users\Administrador\Documents\estatutos\Frm_Estatuto
+cd <carpeta del clon>
 git fetch origin; git checkout --detach origin/main
 powershell -ExecutionPolicy Bypass -File deploy\instalar-runner-produccion.ps1 -Token <TOKEN>
 ```
 
-El servicio corre con la cuenta **Administrador** (el script pide su contraseña sin mostrarla): es
+El servicio corre con una cuenta de **administrador local** (el script pide su contraseña sin mostrarla): es
 la que tiene permisos de Docker y la deploy key (`.ssh\id_estatutos`) con la que el clon del
 servidor hace `git fetch`. Si esa contraseña cambia, actualícela también en el servicio
 `actions.runner.*.estatutos-prod`.
@@ -268,15 +273,25 @@ powershell -ExecutionPolicy Bypass -File deploy\configurar-runner-produccion.ps1
 
 Antes de desplegar, el job comprueba además que el commit aprobado pertenece a `main` en GitHub.
 
-## 7. Variables y activación — *Settings → Secrets and variables → Actions → Variables*
+## 7. Variables, secretos y activación
+
+Variables del repositorio (*Settings → Secrets and variables → Actions → Variables*):
 
 | Variable | Valor |
 |---|---|
-| `PROD_APP_DIR` | `C:\Users\Administrador\Documents\estatutos\Frm_Estatuto` |
 | `CICD_QA_ACTIVO` | `true`: activa el despliegue automático a QA (cuando el runner de QA esté instalado) |
 | `CICD_PRODUCCION_ACTIVO` | `true`: activa el despliegue a producción (**solo** después del paso 3) |
 
 Mientras una variable no valga `true`, el job correspondiente se omite y el CI solo ejecuta pruebas.
+
+Secretos del entorno `produccion` (*Settings → Environments → produccion → Environment secrets*).
+Son rutas, no claves. Van como secretos porque los logs de Actions de un repositorio público son
+públicos, y los secretos aparecen en ellos como `***`:
+
+| Secreto | Valor |
+|---|---|
+| `PROD_APP_DIR` | Carpeta del clon en el servidor de producción |
+| `PROD_TOMCAT_WEBAPPS` | Carpeta `webapps` de Tomcat en ese servidor |
 
 ## 8. Respaldo diario cifrado de producción
 

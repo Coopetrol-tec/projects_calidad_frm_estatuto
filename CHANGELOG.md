@@ -30,6 +30,17 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
     procesamiento supere 120 segundos. El Estatuto vigente tiene 56 páginas.
 - `defusedxml` en las dependencias: `openpyxl` lo usa para leer de forma segura los Excel de la
   base de asociados.
+- `SECURITY.md`: cómo reportar una vulnerabilidad de forma privada, plazos de respuesta y pruebas
+  permitidas.
+- El repositorio ya no contiene las direcciones, rutas ni cuentas de los servidores:
+  - la documentación usa marcadores;
+  - el despliegue de QA es una plantilla que `configurar-runner.sh` completa con el clon desde el
+    que se ejecuta y su dueño;
+  - en producción, la carpeta del clon y la de Tomcat son secretos del entorno `produccion`
+    (`PROD_APP_DIR` y `PROD_TOMCAT_WEBAPPS`), que el log público del CI muestra como `***`.
+    `actualizar.ps1` toma la carpeta de Tomcat de `-Tomcat` o de la variable `TOMCAT_WEBAPPS`.
+- Los `.lock` y `SECURITY.md` también requieren la revisión del administrador del repositorio
+  (`CODEOWNERS`).
 
 ## 1.5.0 — 2026-12-24
 

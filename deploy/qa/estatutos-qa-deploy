@@ -3,7 +3,8 @@
 #   sudo -n /usr/local/sbin/estatutos-qa-deploy <SHA>
 #
 # Se instala como root (deploy/qa/configurar-runner.sh) y el runner solo puede ejecutarlo con
-# sudo, sin poder modificarlo. Su única entrada es el SHA: el código se trae siempre de GitHub
+# sudo, sin poder modificarlo. Al instalarlo, configurar-runner.sh reemplaza @APP_DIR@ y
+# @APP_USER@ por el clon de QA y su dueño: no se leen de la entrada ni del entorno. Su única entrada es el SHA: el código se trae siempre de GitHub
 # (nunca de la carpeta del runner) y solo se despliega si el commit pertenece a develop, rama
 # protegida a la que solo se llega por PR. Así, aunque alguien lograra ejecutar código en el
 # runner, no podría desplegar en QA un código distinto del aprobado en develop.
@@ -16,13 +17,14 @@ SHA="${1:-}"
 # $2 (carpeta del runner) lo enviaba la versión anterior del workflow: se acepta y se ignora.
 REPO_URL="https://github.com/Coopetrol-tec/projects_calidad_frm_estatuto.git"
 RAMA="develop"
-APP_DIR="/home/pqrs/estatutos-qa"
-APP_USER="pqrs"
+APP_DIR="@APP_DIR@"
+APP_USER="@APP_USER@"
 
 fallar() { echo "ERROR: $*" >&2; exit 1; }
 como_app() { sudo -u "$APP_USER" -H -- "$@"; }
 
 [[ "$(id -u)" == "0" ]] || fallar "Ejecútelo con sudo."
+[[ "$APP_DIR" == /* ]] || fallar "Instálelo con deploy/qa/configurar-runner.sh (no se ejecuta desde el repositorio)."
 [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || fallar "SHA inválido."
 [[ -d "$APP_DIR/.git" ]] || fallar "No existe el clon $APP_DIR."
 

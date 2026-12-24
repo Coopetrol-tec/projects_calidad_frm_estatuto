@@ -17,8 +17,9 @@
 param(
     [ValidateSet("produccion", "qa", "empleados")]
     [string]$Entorno = "produccion",
-    # Carpeta webapps de Tomcat. Vacío = no tocar Tomcat.
-    [string]$Tomcat = "C:\prod\tomcat9java8\apache-tomcat-9.0.85\webapps",
+    # Carpeta webapps de Tomcat del servidor. Por defecto, la variable de entorno TOMCAT_WEBAPPS
+    # (el CI la toma del secreto PROD_TOMCAT_WEBAPPS). Vacío = no se revisa el .war de Tomcat.
+    [string]$Tomcat = $env:TOMCAT_WEBAPPS,
     # Tag de git a desplegar (p. ej. v1.1.0). Vacío = git pull de la rama actual.
     [string]$Version = "",
     # Vuelve a la versión anterior (o a la indicada en -A) sin reconstruir.
@@ -173,7 +174,7 @@ if ($usaPostgres) {
     $dbUrl = Valor "DATABASE_URL"
     if (-not $dbUrl) { Fallar "$EnvFile usa PostgreSQL pero no tiene DATABASE_URL." }
     if ($dbUrl -match 'host\.docker\.internal|localhost|127\.0\.0\.1') {
-        Fallar "DATABASE_URL debe usar la IP del host (p. ej. 172.26.144.1); los contenedores Windows no resuelven host.docker.internal."
+        Fallar "DATABASE_URL debe usar la IP del host en la red nat de Docker (ipconfig: adaptador vEthernet (nat)); los contenedores Windows no resuelven host.docker.internal."
     }
 }
 if (-not (Valor "EMAIL_HOST") -or -not (Valor "DEFAULT_FROM_EMAIL")) {
@@ -327,6 +328,9 @@ try {
 }
 
 # 9. Actualizar el proxy de Tomcat solo si cambió (producción y empleados; QA no usa Tomcat)
+if ($War -and -not $Tomcat) {
+    Aviso "No se revisó $War en Tomcat: indique la carpeta webapps con -Tomcat o la variable TOMCAT_WEBAPPS."
+}
 if ($War -and $Tomcat) {
     $origen = "deploy\tomcat\$War"
     $destino = Join-Path $Tomcat $War
