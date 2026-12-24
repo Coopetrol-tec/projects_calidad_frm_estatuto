@@ -123,7 +123,7 @@ $script:codigoDocker = 0
 $ok = Set-PermisosVolumenes "coopetrol/estatutos:windows-1.5.0" $vols
 $esperado = @("run", "--rm", "--isolation", "process", "--user", "ContainerAdministrator") + $vols + @(
     "coopetrol/estatutos:windows-1.5.0", "cmd", "/c",
-    "icacls C:\app\data /grant ContainerUser:(OI)(CI)M /Q && icacls C:\app\static\generated\pages /grant ContainerUser:(OI)(CI)M /Q")
+    "icacls C:\app\data /grant *S-1-5-93-2-2:(OI)(CI)M /Q && icacls C:\app\static\generated\pages /grant *S-1-5-93-2-2:(OI)(CI)M /Q")
 Ok ($ok -eq $true -and ($script:llamada -join "|") -eq ($esperado -join "|")) "permisos de volúmenes: comando como ContainerAdministrator"
 $script:codigoDocker = 1
 Ok ((Set-PermisosVolumenes "img" $vols) -eq $false) "permisos de volúmenes: informa la falla"

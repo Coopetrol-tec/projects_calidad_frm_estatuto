@@ -208,7 +208,7 @@ queda en la tabla `notifications`; un fallo de correo nunca impide finalizar el 
 | `/estatutos` da 404 de Tomcat | Que exista `webapps\estatutos.war` y revisar `logs\catalina.*.log` |
 | Un asociado o administrador dice estar bloqueado | Esperar el tiempo indicado en pantalla; el administrador puede usar el enlace de recuperación |
 | Retirar la publicación | Borrar `webapps\estatutos.war`; Tomcat la retira sola |
-| `docker logs` muestra `PermissionError` o `Acceso denegado` en `C:\app\data` | Volver a desplegar (ajusta los permisos), o una vez: `docker run --rm --isolation process --user ContainerAdministrator -v estatuto_data:C:\app\data coopetrol/estatutos:windows icacls C:\app\data /grant "ContainerUser:(OI)(CI)M"` (igual para `_pages` e `_instance`) |
+| `docker logs` muestra `PermissionError` o `Acceso denegado` en `C:\app\data` | Volver a desplegar (ajusta los permisos), o una vez: `docker run --rm --isolation process --user ContainerAdministrator -v estatuto_data:C:\app\data coopetrol/estatutos:windows icacls C:\app\data /grant "*S-1-5-93-2-2:(OI)(CI)M"` (el SID de `ContainerUser`) (igual para `_pages` e `_instance`) |
 | Quién ejecuta la aplicación | `docker exec estatutos whoami` debe responder `user manager\containeruser` |
 
 ## Anexo: variantes no vigentes

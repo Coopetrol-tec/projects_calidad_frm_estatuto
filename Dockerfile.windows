@@ -39,9 +39,13 @@ RUN New-Item -ItemType Directory -Force C:\app\seed\data, C:\app\seed\pages | Ou
 # La aplicación corre como ContainerUser, sin privilegios de administrador: solo puede escribir en
 # las carpetas de datos. En el servidor esas carpetas son volúmenes, y deploy\actualizar.ps1 les
 # da el mismo permiso antes de arrancar el contenedor (los creados por versiones anteriores solo
-# los modificaba ContainerAdministrator).
-RUN foreach ($d in 'C:\app\data', 'C:\app\static\generated\pages', 'C:\app\instance') { `
-        icacls $d /grant 'ContainerUser:(OI)(CI)M' /Q | Out-Null; `
+# los modificaba ContainerAdministrator). ContainerUser es la cuenta virtual
+# "User Manager\ContainerUser": icacls no resuelve ese nombre, así que se usa su SID y antes se
+# comprueba a qué cuenta corresponde.
+RUN $cuenta = ([Security.Principal.SecurityIdentifier]'S-1-5-93-2-2').Translate([Security.Principal.NTAccount]).Value; `
+    if ($cuenta -notmatch '\\ContainerUser$') { throw ('S-1-5-93-2-2 corresponde a ' + $cuenta) }; `
+    foreach ($d in 'C:\app\data', 'C:\app\static\generated\pages', 'C:\app\instance') { `
+        icacls $d /grant '*S-1-5-93-2-2:(OI)(CI)M' /Q | Out-Null; `
         if ($LASTEXITCODE -ne 0) { throw ('icacls falló en ' + $d) } `
     }
 USER ContainerUser

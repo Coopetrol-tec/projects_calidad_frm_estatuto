@@ -192,11 +192,12 @@ function Get-LimitesContenedor {
 # Desde 1.5.0 la imagen corre como ContainerUser, sin privilegios de administrador. Un volumen
 # nuevo, o uno creado por una versión anterior, solo lo modifica ContainerAdministrator: se le da a
 # ContainerUser permiso de modificación heredable. Es idempotente y una imagen anterior (que corre
-# como administrador) funciona igual, así que también sirve al revertir.
+# como administrador) funciona igual, así que también sirve al revertir. ContainerUser se indica
+# por su SID (S-1-5-93-2-2, la cuenta virtual "User Manager\ContainerUser"): icacls no resuelve el nombre.
 # $Volumenes: los argumentos "-v volumen:carpeta" de docker run. Devuelve $true si lo logró.
 function Set-PermisosVolumenes([string]$Imagen, [string[]]$Volumenes) {
     $carpetas = foreach ($v in $Volumenes) { if ($v -ne "-v") { $v.Substring($v.IndexOf(":") + 1) } }
-    $comando = ($carpetas | ForEach-Object { "icacls $_ /grant ContainerUser:(OI)(CI)M /Q" }) -join " && "
+    $comando = ($carpetas | ForEach-Object { "icacls $_ /grant *S-1-5-93-2-2:(OI)(CI)M /Q" }) -join " && "
     $previo = $ErrorActionPreference; $ErrorActionPreference = "Continue"
     try {
         docker run --rm --isolation process --user ContainerAdministrator @Volumenes $Imagen cmd /c $comando | Out-Null
