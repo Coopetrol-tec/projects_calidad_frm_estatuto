@@ -58,7 +58,9 @@ Dentro de cada contenedor:
 
 | Componente | Archivo | Responsabilidad |
 |---|---|---|
-| Aplicación web | `app.py` | Rutas del asociado y del panel, validación, sesiones, límites de intentos, exportación |
+| Aplicación web | `app.py` | Rutas del asociado y del panel, sesiones, límites de intentos, exportación; arma los demás módulos al arrancar |
+| Acceso a datos | `bd.py` | Conexión a SQLite o PostgreSQL, consultas con `?` en ambos motores, `INSERT` que devuelve el id |
+| Propuestas | `propuestas/` | `referencias.py` (apartado del Estatuto y restricciones), `servicio.py` (validación, sin Flask ni base) y `repositorio.py` (tabla `proposals`) |
 | Migraciones | `migraciones.py` | Esquema versionado (`schema_migrations`), aplicado al arrancar en una transacción |
 | Notificaciones | `notificaciones.py` | Correos de confirmación y de acceso; reintentos en segundo plano |
 | Procesamiento del Estatuto | `utils/statute_parser.py` | Del PDF a la estructura (capítulo, artículo, parágrafo, numeral, literal) y las zonas de clic |
@@ -127,6 +129,7 @@ reemplaza se marca como sustituida, sin borrarla.
 | D-08 | Contraseñas comunes validadas con una lista local | La contraseña no debe salir del servidor | `utils/claves_comunes.txt` se regenera con el mismo módulo |
 | D-09 | Contenedores sin privilegios de administrador y con límites de recursos | Reducir el impacto de una falla o un abuso | `ContainerUser` en Windows y `appuser` en Linux; permisos de volúmenes ajustados al desplegar |
 | D-10 | Dependencias fijadas por hash e imágenes base por digest | Construcciones repetibles y sin paquetes alterados | Regenerar los `.lock` al cambiar `requirements*.txt` (el CI lo comprueba) |
+| D-11 | `app.py` se divide por dominio y por partes, empezando por Propuestas: reglas en un servicio sin Flask ni base, SQL en un repositorio sobre `bd.py` | Un solo archivo de casi 2.900 líneas era difícil de revisar y de probar por partes | Los módulos nuevos no importan `app.py` (se puede ejecutar como `python app.py` sin importarlo dos veces); las rutas pasan a *Blueprints* cuando la sesión y la configuración también estén fuera de `app.py` |
 
 ## 5. Convenciones de código
 
@@ -137,6 +140,7 @@ de tablas y columnas cambiarían el esquema, y los de rutas, las direcciones que
 |---|---|---|
 | Idioma | El dominio del negocio va en español: tablas, columnas, funciones, variables, mensajes, comentarios y archivos nuevos. Los términos de una biblioteca o protocolo se dejan como los usa (`request`, `session`, `hash`, `token`) | `statute_versions` (anterior a la convención) frente a `limites_intentos`, `registrar_accion`, `confirmacion_final.js` |
 | Python | `snake_case`; constantes en mayúsculas; tipos en las firmas nuevas. `ruff` y `mypy` (configurados en `pyproject.toml`) se ejecutan en el CI | `MAX_CUERPO_FORMULARIO`, `validar_clave()` |
+| Módulos | Reglas de negocio en funciones sin Flask ni base de datos; SQL en un repositorio que usa `bd.py`; ningún módulo importa `app.py`. Complejidad ciclomática de cada función ≤ 15 (`ruff`, regla C901) y firmas con tipos (`mypy`) | `propuestas/servicio.py`, `propuestas/repositorio.py` |
 | JavaScript | `camelCase` para funciones y variables; un archivo por pantalla o componente en `static/js/` | `iniciarModalidadPropuesta` |
 | HTML y CSS | `id` en `camelCase`; clases CSS en minúsculas con guiones (bloque y `__elemento` donde ya se usa) | `#confirmacionFinalRegistro`, `.proposal-modal__dialog` |
 | Archivos estáticos | Sin número de versión en el nombre ni `?v=` escrito a mano: `url_for('static', ...)` agrega `?v=` con la fecha de modificación del archivo | `js/confirmacion_final.js` |

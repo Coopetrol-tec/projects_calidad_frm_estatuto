@@ -7,6 +7,8 @@ import pytest
 from werkzeug.security import generate_password_hash
 
 from conftest import CSRF, cliente
+from propuestas import servicio as servicio_propuestas
+from propuestas.referencias import CAMPOS_REFERENCIA, regla_que_bloquea
 
 CEDULA = "7700770077"
 
@@ -45,12 +47,12 @@ def validar(c, cedula, fecha):
 
 def proponer(app, c):
     with app.app.app_context():
-        item = next(i for i in app.load_structure()["items"] if i.get("articulo") and not app.find_blocking_restriction(
-            *(i.get(k) or "" for k in app.REF_FIELDS)))
+        reglas = app.get_statute_restrictions()
+        item = next(i for i in app.load_structure()["items"] if i.get("articulo") and not regla_que_bloquea(reglas, i))
     return c.post("/propuesta", data={
         "_csrf_token": CSRF, "tipo_cambio": "Modificación", "propuesta": "Propuesta en PostgreSQL",
         "justificacion": "Prueba", "modalidad_propuesta": "Propuesta individual",
-        "pagina": str(item.get("page") or ""), **{k: item.get(k) or "" for k in app.REF_FIELDS},
+        "pagina": str(item.get("page") or ""), **{k: item.get(k) or "" for k in CAMPOS_REFERENCIA},
     }, headers={"X-Requested-With": "XMLHttpRequest"})
 
 
@@ -82,7 +84,7 @@ def test_sesion_del_asociado_cuota_y_salida(app, pg, asociado, monkeypatch):
         copia = dict(s)
     assert set(copia) <= {"member_sid", "_csrf_token", "_permanent", "_flashes"}
 
-    monkeypatch.setattr(app, "MAX_PROPUESTAS_DIA", 2)
+    monkeypatch.setattr(servicio_propuestas, "MAX_PROPUESTAS_DIA", 2)
     assert proponer(app, c).status_code == 200
     assert proponer(app, c).status_code == 200
     r = proponer(app, c)

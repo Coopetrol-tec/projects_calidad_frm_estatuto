@@ -8,25 +8,30 @@ extend-exclude = ["AUDITORIA_INTEGRAL", "data", "static", "templates", "instance
 
 [tool.ruff.lint]
 # Errores, estilo básico, orden de imports, errores frecuentes (bugbear), sintaxis moderna,
-# simplificaciones y comprensiones.
-select = ["E", "F", "W", "I", "B", "UP", "SIM", "C4"]
+# simplificaciones, comprensiones y complejidad ciclomática (C901, máximo 15 por función).
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "C4", "C901"]
+
+[tool.ruff.lint.mccabe]
+max-complexity = 15
 
 [tool.ruff.lint.per-file-ignores]
 # Plantillas HTML y de texto del correo.
 "notificaciones.py" = ["E501"]
+# Las dos funciones que reconocen la estructura del PDF superan el máximo; se dividen aparte.
+"utils/statute_parser.py" = ["C901"]
 # Las pruebas importan fixtures de otros módulos (pytest las usa por nombre) y llevan SQL y datos largos.
 "tests/*.py" = ["F401", "F811", "E501"]
 "tests_pg/*.py" = ["F401", "F811", "E501"]
 "tests_e2e/*.py" = ["F401", "F811", "E501"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["app", "migraciones", "notificaciones", "utils", "conftest", "test_app"]
+known-first-party = ["app", "bd", "migraciones", "notificaciones", "propuestas", "utils", "conftest", "test_app"]
 
 # Tipado progresivo: se revisa el cuerpo de todas las funciones (check_untyped_defs), pero todavía no
 # se exige anotar cada firma; esa exigencia se activa por módulo a medida que app.py se divida.
 [tool.mypy]
 python_version = "3.12"
-files = ["app.py", "migraciones.py", "notificaciones.py", "serve.py", "utils"]
+files = ["app.py", "bd.py", "migraciones.py", "notificaciones.py", "propuestas", "serve.py", "utils"]
 ignore_missing_imports = true
 warn_unused_ignores = true
 warn_redundant_casts = true
@@ -37,3 +42,8 @@ check_untyped_defs = true
 # waitress no publica tipos; sus stubs externos no son parte de las dependencias.
 module = ["waitress", "waitress.*"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# Módulos separados de app.py: cada función declara los tipos de su firma.
+module = ["bd", "propuestas", "propuestas.*"]
+disallow_untyped_defs = true

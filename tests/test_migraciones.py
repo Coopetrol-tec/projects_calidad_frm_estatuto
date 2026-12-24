@@ -5,6 +5,7 @@ from datetime import datetime
 
 import pytest
 
+import bd
 import migraciones
 
 ULTIMA = migraciones.MIGRACIONES[-1][0]
@@ -162,7 +163,7 @@ def test_si_una_migracion_falla_la_base_queda_como_estaba(conectar, monkeypatch)
 
 def test_la_base_de_la_aplicacion_esta_en_la_ultima_version(app, db):
     assert migraciones.version_actual(db, postgres=False) == ULTIMA
-    conn = app._connect_database()
+    conn = bd.conectar()
     try:
         assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
     finally:

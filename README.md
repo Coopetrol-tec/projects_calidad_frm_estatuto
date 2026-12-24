@@ -136,7 +136,9 @@ CI falla si no corresponden.
 ## 7. Archivos principales
 
 ```text
-app.py                  aplicación Flask (rutas, seguridad, base de datos)
+app.py                  aplicación Flask (rutas, seguridad, sesiones)
+bd.py                   acceso a la base (SQLite o PostgreSQL)
+propuestas/             reglas y consultas de las propuestas de los asociados
 migraciones.py          esquema de la base, versionado (se aplica solo al arrancar)
 notificaciones.py       correos de confirmación y de acceso al panel
 serve.py                arranque con Waitress (contenedor Windows)

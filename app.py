@@ -9,7 +9,6 @@ import os
 import re
 import secrets
 import shutil
-import sqlite3
 import tempfile
 import threading
 import time
@@ -39,8 +38,13 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash, safe_join
 from werkzeug.utils import secure_filename
 
+import bd
 import migraciones
 import notificaciones
+from bd import execute, fetchall, fetchone
+from propuestas import repositorio as repositorio_propuestas
+from propuestas import servicio as servicio_propuestas
+from propuestas.referencias import CAMPOS_REFERENCIA, clave_referencia, resolver_referencia
 from utils import claves_comunes
 from utils.statute_parser import PARSER_VERSION, PdfFueraDeLimites, process_statute_pdf, revisar_limites
 
@@ -171,81 +175,22 @@ DEFAULT_SETTINGS = {
 
 
 # -----------------------------------------------------------------------------
-# Base de datos: SQLite por defecto; PostgreSQL con DB_ENGINE=postgres y DATABASE_URL.
+# Base de datos (bd.py): SQLite por defecto; PostgreSQL con DB_ENGINE=postgres y DATABASE_URL.
 # -----------------------------------------------------------------------------
-def _connect_database():
-    if USE_POSTGRES:
-        try:
-            import psycopg
-            from psycopg.rows import dict_row
-        except ImportError as exc:
-            raise RuntimeError(
-                'DATABASE_URL apunta a PostgreSQL, pero falta psycopg. Instale: pip install "psycopg[binary]"'
-            ) from exc
-        return psycopg.connect(DATABASE_URL, row_factory=dict_row)
-
-    conn = sqlite3.connect(SQLITE_PATH)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    return conn
-
-
-def get_db():
-    if "db" not in g:
-        g.db = _connect_database()
-    return g.db
-
-
-@app.teardown_appcontext
-def close_db(exception=None):
-    db = g.pop("db", None)
-    if db is not None:
-        db.close()
-
-
-def _sql(sql: str) -> str:
-    if USE_POSTGRES:
-        return sql.replace("?", "%s")
-    return sql
-
-
-def fetchone(sql: str, params=()):
-    cur = get_db().cursor()
-    cur.execute(_sql(sql), params)
-    return cur.fetchone()
-
-
-def fetchall(sql: str, params=()):
-    cur = get_db().cursor()
-    cur.execute(_sql(sql), params)
-    return cur.fetchall()
-
-
-def execute(sql: str, params=(), commit=True):
-    conn = get_db()
-    cur = conn.cursor()
-    cur.execute(_sql(sql), params)
-    if commit:
-        conn.commit()
-    return cur
-
-
-def _direct_execute(conn, sql: str, params=()):
-    cur = conn.cursor()
-    cur.execute(sql.replace("?", "%s") if USE_POSTGRES else sql, params)
-    return cur
+bd.configurar(usa_postgres=USE_POSTGRES, database_url=DATABASE_URL, sqlite_path=SQLITE_PATH)
+app.teardown_appcontext(bd.cerrar_conexion)
 
 
 def init_db():
     """Aplica las migraciones pendientes (ver migraciones.py) y los valores iniciales de la
     configuración. Se ejecuta al importar la aplicación, antes de atender peticiones."""
-    aplicadas = migraciones.aplicar(_connect_database, USE_POSTGRES)
+    aplicadas = migraciones.aplicar(bd.conectar, USE_POSTGRES)
     if aplicadas:
         audit_log.info("Esquema de la base actualizado: migraciones %s", aplicadas)
-    conn = _connect_database()
+    conn = bd.conectar()
     try:
         for key, value in DEFAULT_SETTINGS.items():
-            _direct_execute(
+            bd.ejecutar_en(
                 conn,
                 "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING",
                 (key, value),
@@ -453,14 +398,6 @@ def ensure_statute_processed():
         upgrade_statute_structure(anterior)
 
 
-REF_FIELDS = ("capitulo", "articulo", "paragrafo", "numeral", "literal")
-
-
-def _ref_key(source) -> tuple:
-    """Clave comparable de una referencia (ítem del JSON o fila de la base)."""
-    return tuple(_ref_value(source.get(f) if isinstance(source, dict) else source[f]) for f in REF_FIELDS)
-
-
 def map_statute_references(old_items, new_items) -> dict:
     """Relaciona cada referencia de la estructura anterior con la del ítem que ocupa su misma
     posición (página e inicio de la zona) en la nueva. Devuelve {clave anterior: valores nuevos}
@@ -477,12 +414,12 @@ def map_statute_references(old_items, new_items) -> dict:
         y = old["region"][1]
         dentro = [n for n in candidatos if n["region"][1] - 2 <= y <= n["region"][3]]
         nuevo = min(dentro or candidatos, key=lambda n: abs(n["region"][1] - y))
-        destinos.setdefault(_ref_key(old), set()).add(tuple(nuevo.get(f) or "" for f in REF_FIELDS))
+        destinos.setdefault(clave_referencia(old), set()).add(tuple(nuevo.get(f) or "" for f in CAMPOS_REFERENCIA))
     mapping = {}
     for clave, opciones in destinos.items():
         if len(opciones) == 1:
             valores = next(iter(opciones))
-            if _ref_key(dict(zip(REF_FIELDS, valores, strict=True))) != clave:
+            if clave_referencia(dict(zip(CAMPOS_REFERENCIA, valores, strict=True))) != clave:
                 mapping[clave] = valores
     return mapping
 
@@ -493,17 +430,17 @@ def migrate_statute_references(mapping, conn=None) -> dict:
     if not mapping:
         return totales
     propia = conn is None
-    conn = conn or _connect_database()
+    conn = conn or bd.conectar()
     try:
         # Los nombres de tabla vienen de la lista fija de arriba, no de la petición.
         for tabla in totales:
-            filas = _direct_execute(
+            filas = bd.ejecutar_en(
                 conn, f"SELECT id, capitulo, articulo, paragrafo, numeral, literal FROM {tabla}"  # nosec B608
             ).fetchall()
             for fila in filas:
-                nuevos = mapping.get(_ref_key(fila))
+                nuevos = mapping.get(clave_referencia(fila))
                 if nuevos:
-                    _direct_execute(
+                    bd.ejecutar_en(
                         conn,
                         f"UPDATE {tabla} SET capitulo = ?, articulo = ?, paragrafo = ?, numeral = ?, literal = ? WHERE id = ?",  # nosec B608  # noqa: E501
                         (*nuevos, fila["id"]),
@@ -568,11 +505,11 @@ def registrar_version_estatuto(conn, origen, articulos=0, zonas=0, nombre_archiv
     copia = STATUTE_VERSIONS_DIR / f"{sha}.pdf"
     if not copia.exists():
         shutil.copyfile(STATUTE_PDF, copia)
-    fila = _direct_execute(conn, "SELECT id FROM statute_versions WHERE sha256 = ?", (sha,)).fetchone()
+    fila = bd.ejecutar_en(conn, "SELECT id FROM statute_versions WHERE sha256 = ?", (sha,)).fetchone()
     if fila:
         version_id = int(fila["id"])
         if articulos or zonas:
-            _direct_execute(
+            bd.ejecutar_en(
                 conn, "UPDATE statute_versions SET articulos = ?, zonas = ? WHERE id = ?",
                 (int(articulos), int(zonas), version_id),
             )
@@ -582,14 +519,11 @@ def registrar_version_estatuto(conn, origen, articulos=0, zonas=0, nombre_archiv
             "VALUES (?, ?, ?, ?, ?, ?, ?)"
         )
         params = (sha, (nombre_archivo or "")[:200], int(articulos), int(zonas), _ahora(), usuario_id, origen)
-        if USE_POSTGRES:
-            version_id = int(_direct_execute(conn, sql + " RETURNING id", params).fetchone()["id"])
-        else:
-            version_id = int(_direct_execute(conn, sql, params).lastrowid)
-    _direct_execute(conn, "UPDATE statute_versions SET vigente = 0 WHERE vigente = 1 AND id <> ?", (version_id,))
-    _direct_execute(conn, "UPDATE statute_versions SET vigente = 1 WHERE id = ?", (version_id,))
+        version_id = bd.insertar_en(conn, sql, params)
+    bd.ejecutar_en(conn, "UPDATE statute_versions SET vigente = 0 WHERE vigente = 1 AND id <> ?", (version_id,))
+    bd.ejecutar_en(conn, "UPDATE statute_versions SET vigente = 1 WHERE id = ?", (version_id,))
     if asignar_anteriores:
-        _direct_execute(
+        bd.ejecutar_en(
             conn, "UPDATE proposals SET statute_version_id = ? WHERE statute_version_id IS NULL", (version_id,)
         )
     return version_id
@@ -600,10 +534,10 @@ def sincronizar_version_estatuto():
     registradas; si el PDF se cambió fuera del panel, lo registra como una versión nueva."""
     if not STATUTE_PDF.exists():
         return None
-    conn = _connect_database()
+    conn = bd.conectar()
     try:
-        total = int(_direct_execute(conn, "SELECT COUNT(*) AS total FROM statute_versions").fetchone()["total"])
-        vigente = _direct_execute(conn, "SELECT sha256 FROM statute_versions WHERE vigente = 1").fetchone()
+        total = int(bd.ejecutar_en(conn, "SELECT COUNT(*) AS total FROM statute_versions").fetchone()["total"])
+        vigente = bd.ejecutar_en(conn, "SELECT sha256 FROM statute_versions WHERE vigente = 1").fetchone()
         sha = sha256_archivo(STATUTE_PDF)
         if vigente and vigente["sha256"] == sha:
             return None
@@ -716,13 +650,13 @@ MIEMBRO_DURACION_MAXIMA = 8 * 3600
 def iniciar_sesion_miembro(cedula: str):
     sid = secrets.token_urlsafe(32)
     ahora = time.time()
-    db = get_db()
+    db = bd.conexion()
     try:
-        _direct_execute(
+        bd.ejecutar_en(
             db, "DELETE FROM member_sessions WHERE ultimo_uso < ? OR creada < ?",
             (ahora - MIEMBRO_INACTIVIDAD, ahora - MIEMBRO_DURACION_MAXIMA),
         )
-        _direct_execute(
+        bd.ejecutar_en(
             db,
             "INSERT INTO member_sessions (sid_hash, cedula, consent_at, proposal_ids, creada, ultimo_uso) "
             "VALUES (?, ?, ?, '', ?, ?)",
@@ -964,10 +898,10 @@ class AttemptLimiter:
         """Cuenta un fallo; devuelve los segundos de bloqueo si este fallo bloqueó la clave."""
         clave = self._clave(key)
         ahora = time.time()
-        db = get_db()
+        db = bd.conexion()
         try:
             # Un fallo fuera de la ventana abre una ventana nueva.
-            _direct_execute(
+            bd.ejecutar_en(
                 db,
                 """
                 INSERT INTO limites_intentos
@@ -983,7 +917,7 @@ class AttemptLimiter:
                 (self.ambito, clave, ahora, ahora, ahora, self.window, ahora, self.window, ahora, ahora),
             )
             # La fila queda bloqueada hasta el commit: dos workers no pueden contar el mismo bloqueo.
-            bloquea = _direct_execute(
+            bloquea = bd.ejecutar_en(
                 db,
                 """
                 UPDATE limites_intentos
@@ -995,17 +929,17 @@ class AttemptLimiter:
             ).rowcount == 1
             espera = 0
             if bloquea:
-                row = _direct_execute(
+                row = bd.ejecutar_en(
                     db, "SELECT bloqueos FROM limites_intentos WHERE ambito = ? AND clave = ?", (self.ambito, clave),
                 ).fetchone()
                 seguidos = max(1, min(int(row["bloqueos"]), 30))
                 espera = min(self.window * 2 ** (seguidos - 1), self.max_block)
-                _direct_execute(
+                bd.ejecutar_en(
                     db, "UPDATE limites_intentos SET bloqueado_hasta = ? WHERE ambito = ? AND clave = ?",
                     (ahora + espera, self.ambito, clave),
                 )
             if secrets.randbelow(100) == 0:  # limpieza ocasional de claves sin actividad
-                _direct_execute(
+                bd.ejecutar_en(
                     db, "DELETE FROM limites_intentos WHERE actualizado < ? AND bloqueado_hasta < ?",
                     (ahora - self.CONSERVAR, ahora - self.CALMA),
                 )
@@ -1170,19 +1104,19 @@ def seed_admin_users(entradas, conn=None):
     se respetan aunque el correo siga en ADMIN_INICIALES.
     """
     propia = conn is None
-    conn = conn or _connect_database()
+    conn = conn or bd.conectar()
     creados = 0
     try:
         ahora = _ahora()
         for nombre, correo in entradas:
-            cur = _direct_execute(
+            cur = bd.ejecutar_en(
                 conn,
                 "INSERT INTO admin_users (nombre, correo, rol, activo, created_at) VALUES (?, ?, ?, 1, ?) "
                 "ON CONFLICT (correo) DO NOTHING",
                 (nombre, correo, ROL_ADMIN, ahora),
             )
             creados += max(cur.rowcount, 0)
-        cur = _direct_execute(
+        cur = bd.ejecutar_en(
             conn, "SELECT COUNT(*) AS total FROM admin_users WHERE activo = 1 AND rol = ?", (ROL_ADMIN,)
         )
         fila = cur.fetchone()
@@ -1214,48 +1148,6 @@ def get_statute_restrictions():
         """
     )
     return [dict(row) for row in rows]
-
-
-def _ref_value(value):
-    return str(value or "").strip().casefold()
-
-
-def find_blocking_restriction(capitulo="", articulo="", paragrafo="", numeral="", literal=""):
-    reference = {
-        "capitulo": _ref_value(capitulo),
-        "articulo": _ref_value(articulo),
-        "paragrafo": _ref_value(paragrafo),
-        "numeral": _ref_value(numeral),
-        "literal": _ref_value(literal),
-    }
-    for rule in get_statute_restrictions():
-        matches = True
-        for field in ("capitulo", "articulo", "paragrafo", "numeral", "literal"):
-            required = _ref_value(rule.get(field))
-            if required and required != reference[field]:
-                matches = False
-                break
-        if matches:
-            return rule
-    return None
-
-
-def resolve_statute_reference(structure, reference, pagina=""):
-    """Ítem del Estatuto procesado que corresponde a la referencia, o None si no existe.
-
-    Un mismo apartado puede continuar en la página siguiente (dos ítems con la misma
-    referencia): se prefiere el de la página indicada y, si ninguno coincide, el primero."""
-    wanted = _ref_key(reference)
-    if not any(wanted):
-        return None
-    matches = [item for item in structure.get("items", []) if _ref_key(item) == wanted]
-    if not matches:
-        return None
-    pagina = str(pagina or "").strip()
-    for item in matches:
-        if str(item.get("page") or "") == pagina:
-            return item
-    return matches[0]
 
 
 seed_admin_users(parse_admin_iniciales(os.getenv("ADMIN_INICIALES")))
@@ -1334,23 +1226,6 @@ def validate_member():
     return redirect(url_for("proposal"))
 
 
-TIPOS_CAMBIO = ("Modificación", "Adición", "Eliminación")
-MODALIDADES_PROPUESTA = ("Propuesta individual", "Propuesta de grupo")
-GRUPOS_PROPUESTA = ("Consejo de Administración", "Agencia", "Administración")
-MAX_PROPUESTA = 10000
-# Propuestas por cédula en un mismo día: acota el abuso sin afectar el uso normal.
-MAX_PROPUESTAS_DIA = 30
-INSERTAR_PROPUESTA = (
-    "INSERT INTO proposals (cedula, nombre, capitulo, articulo, paragrafo, numeral, literal, pagina, "
-    "referencia_texto, tipo_cambio, propuesta, consentimiento_at, created_at, justificacion, "
-    "modalidad_propuesta, grupo_propuesta, statute_version_id) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-)
-# Tope de cada campo de la referencia (capítulo, artículo, ...): solo descarta valores manipulados.
-# Los títulos de capítulo incluyen el nombre completo: el del Capítulo VIII mide 69 caracteres.
-MAX_CAMPO_REFERENCIA = 200
-
-
 @app.route("/propuesta", methods=["GET", "POST"])
 def proposal():
     guard = member_guard()
@@ -1366,128 +1241,60 @@ def proposal():
         return redirect(url_for("index"))
 
     nombre = (associate["nombre"] or "").strip()
-    count_row = fetchone("SELECT COUNT(*) AS total FROM proposals WHERE cedula = ?", (cedula,))
-    previous_count = int(count_row["total"])
     structure = load_structure()
     restrictions = get_statute_restrictions()
     form = {}
-
     if request.method == "POST":
         form = request.form.to_dict()
-        is_ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest"
-        tipo_cambio = (request.form.get("tipo_cambio") or "").strip()
-        propuesta_texto = (request.form.get("propuesta") or "").strip()
-        capitulo = (request.form.get("capitulo") or "").strip()
-        articulo = (request.form.get("articulo") or "").strip()
-        paragrafo = (request.form.get("paragrafo") or "").strip()
-        numeral = (request.form.get("numeral") or "").strip()
-        literal = (request.form.get("literal") or "").strip()
-        pagina_raw = (request.form.get("pagina") or "").strip()
-        referencia_texto = (request.form.get("referencia_texto") or "").strip()
-        justificacion = (request.form.get("justificacion") or "").strip()
-        modalidad_propuesta = (request.form.get("modalidad_propuesta") or "").strip()
-        grupo_propuesta: str | None = (request.form.get("grupo_propuesta") or "").strip()
-
-        errors = []
-        reference = {"capitulo": capitulo, "articulo": articulo, "paragrafo": paragrafo,
-                     "numeral": numeral, "literal": literal}
-        if not any(reference.values()):
-            errors.append("Seleccione en el Estatuto el apartado que desea ajustar.")
-        elif any(len(v) > MAX_CAMPO_REFERENCIA for v in reference.values()) or len(pagina_raw) > 5:
-            errors.append("La referencia seleccionada no es válida. Selecciónela nuevamente en el Estatuto.")
-        elif not structure.get("items"):
-            errors.append("El Estatuto no está disponible en este momento. Intente más tarde.")
-        else:
-            item = resolve_statute_reference(structure, reference, pagina_raw)
-            if item is None:
-                errors.append("La referencia seleccionada no coincide con el Estatuto vigente. "
-                              "Selecciónela nuevamente en el Estatuto.")
-            else:
-                # Se guardan los valores del Estatuto, no los que envió el navegador: así la
-                # restricción se evalúa sobre la referencia real y la página y el texto citados
-                # no pueden alterarse.
-                capitulo, articulo, paragrafo, numeral, literal = (
-                    str(item.get(field) or "").strip() for field in REF_FIELDS)
-                pagina_raw = str(item.get("page") or "")
-                referencia_texto = str(item.get("snippet") or item.get("label") or "").strip()[:4000]
-                blocked = find_blocking_restriction(capitulo, articulo, paragrafo, numeral, literal)
-                if blocked:
-                    errors.append(blocked.get("mensaje") or "Este texto no está habilitado para cambios.")
-        if tipo_cambio not in TIPOS_CAMBIO:
-            errors.append("Seleccione el tipo de solicitud.")
-        if len(propuesta_texto) < 10:
-            errors.append("Describa el ajuste propuesto con al menos 10 caracteres.")
-        if not justificacion:
-            errors.append("La justificación de la propuesta es obligatoria.")
-        if modalidad_propuesta not in MODALIDADES_PROPUESTA:
-            errors.append("Seleccione una modalidad de propuesta válida.")
-        elif modalidad_propuesta == "Propuesta de grupo":
-            if grupo_propuesta not in GRUPOS_PROPUESTA:
-                errors.append("Seleccione el grupo que presenta la propuesta.")
-        else:
-            grupo_propuesta = None
-        if len(propuesta_texto) > MAX_PROPUESTA or len(justificacion) > MAX_PROPUESTA:
-            errors.append(f"La propuesta y la justificación admiten máximo {MAX_PROPUESTA} caracteres cada una.")
-        del_dia = fetchone(
-            "SELECT COUNT(*) AS total FROM proposals WHERE cedula = ? AND created_at >= ?",
-            (cedula, date.today().isoformat()),
-        )
-        if int(del_dia["total"]) >= MAX_PROPUESTAS_DIA:
-            audit_log.warning("Cuota diaria de propuestas alcanzada")
-            errors = [
-                f"Alcanzó el máximo de {MAX_PROPUESTAS_DIA} propuestas por día. "
-                "Podrá registrar más a partir de mañana."
-            ]
-
-        if errors:
-            if is_ajax:
-                return jsonify({"ok": False, "errors": errors}), 422
-            for message in errors:
-                flash(message, "error")
-        else:
-            created_at = _ahora()
-            consentimiento_at = miembro["consent_at"] or created_at
-            pagina = int(pagina_raw) if pagina_raw.isdigit() else None
-            version_id = version_vigente_id()
-
-            valores = (
-                cedula, nombre, capitulo, articulo, paragrafo, numeral, literal,
-                pagina, referencia_texto, tipo_cambio, propuesta_texto,
-                consentimiento_at, created_at, justificacion, modalidad_propuesta, grupo_propuesta,
-                version_id,
-            )
-            if USE_POSTGRES:
-                cur = execute(INSERTAR_PROPUESTA + " RETURNING id", valores, commit=False)
-                proposal_id = cur.fetchone()["id"]
-                get_db().commit()
-            else:
-                proposal_id = execute(INSERTAR_PROPUESTA, valores).lastrowid
-
-            registrar_propuesta_en_sesion(miembro, proposal_id)
-
-            if is_ajax:
-                updated_count = int(
-                    fetchone("SELECT COUNT(*) AS total FROM proposals WHERE cedula = ?", (cedula,))["total"]
-                )
-                return jsonify({
-                    "ok": True,
-                    "proposal_id": proposal_id,
-                    "previous_count": updated_count,
-                    "message": "Recomendación registrada correctamente.",
-                })
-
-            return redirect(url_for("thanks", proposal_id=proposal_id))
+        respuesta = registrar_propuesta(miembro, nombre, structure, restrictions)
+        if respuesta is not None:
+            return respuesta
 
     return render_template(
         "proposal.html",
         cedula=cedula,
         nombre=nombre,
-        previous_count=previous_count,
+        previous_count=repositorio_propuestas.contar(cedula),
         statute_available=STATUTE_PDF.exists(),
         statute_data=structure,
         statute_restrictions=restrictions,
         form=form,
     )
+
+
+def registrar_propuesta(miembro, nombre, structure, restrictions):
+    """POST de /propuesta. Devuelve la respuesta (JSON si la pidió el navegador, o redirección a
+    /gracias), o None para volver a mostrar el formulario con los errores en mensajes flash."""
+    is_ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest"
+    cedula = miembro["cedula"]
+    if servicio_propuestas.cuota_diaria_alcanzada(
+            repositorio_propuestas.contar_desde(cedula, date.today().isoformat())):
+        audit_log.warning("Cuota diaria de propuestas alcanzada")
+        propuesta, errors = None, [servicio_propuestas.mensaje_cuota_diaria()]
+    else:
+        propuesta, errors = servicio_propuestas.validar_propuesta(request.form, structure, restrictions)
+
+    if propuesta is None:
+        if is_ajax:
+            return jsonify({"ok": False, "errors": errors}), 422
+        for message in errors:
+            flash(message, "error")
+        return None
+
+    created_at = _ahora()
+    proposal_id = repositorio_propuestas.insertar(
+        propuesta, cedula=cedula, nombre=nombre, consentimiento_at=miembro["consent_at"] or created_at,
+        created_at=created_at, version_id=version_vigente_id(),
+    )
+    registrar_propuesta_en_sesion(miembro, proposal_id)
+    if is_ajax:
+        return jsonify({
+            "ok": True,
+            "proposal_id": proposal_id,
+            "previous_count": repositorio_propuestas.contar(cedula),
+            "message": "Recomendación registrada correctamente.",
+        })
+    return redirect(url_for("thanks", proposal_id=proposal_id))
 
 
 @app.route("/gracias/<int:proposal_id>")
@@ -1496,11 +1303,7 @@ def thanks(proposal_id):
     if guard:
         return guard
     # Un asociado solo puede ver la confirmación de sus propias propuestas.
-    own = fetchone(
-        "SELECT id FROM proposals WHERE id = ? AND cedula = ?",
-        (proposal_id, miembro_actual()["cedula"]),
-    )
-    if not own:
+    if not repositorio_propuestas.es_del_asociado(proposal_id, miembro_actual()["cedula"]):
         return redirect(url_for("proposal"))
     return render_template("thanks.html", proposal_id=proposal_id)
 
@@ -1525,8 +1328,8 @@ def _record_notification_result(notification_id):
     def done(estado, intentos, error):
         conn = None
         try:
-            conn = _connect_database()
-            _direct_execute(
+            conn = bd.conectar()
+            bd.ejecutar_en(
                 conn,
                 "UPDATE notifications SET estado = ?, intentos = ?, error = ?, sent_at = ? WHERE id = ?",
                 (
@@ -1589,12 +1392,7 @@ def notify_registration_finished(cedula, proposal_ids):
             "VALUES (?, ?, ?, ?, 0, ?)"
         )
         params = (cedula, destino or None, ids_text, estado, now)
-        if USE_POSTGRES:
-            cur = execute(insert_sql + " RETURNING id", params, commit=False)
-            notification_id = cur.fetchone()["id"]
-            get_db().commit()
-        else:
-            notification_id = execute(insert_sql, params).lastrowid
+        notification_id = bd.insertar(insert_sql, params)
 
         audit_log.info(
             "Finalización de registro notificacion=%s estado=%s propuestas=%s destino=%s",
@@ -1634,11 +1432,11 @@ def reintentar_notificaciones() -> dict:
     resumen = {"enviadas": 0, "fallidas": 0}
     if not notificaciones.correo_configurado():
         return resumen
-    conn = _connect_database()
+    conn = bd.conectar()
     try:
         ahora = datetime.now().astimezone()
         candidatas = [
-            dict(f) for f in _direct_execute(
+            dict(f) for f in bd.ejecutar_en(
                 conn,
                 "SELECT id, cedula, destino, proposal_ids, estado, intentos, created_at, ultimo_intento_at "
                 "FROM notifications WHERE estado IN ('pendiente', 'enviando', 'error') ORDER BY id",
@@ -1648,7 +1446,7 @@ def reintentar_notificaciones() -> dict:
         for fila in candidatas:
             if not fila["destino"] or not _notificacion_vencida(fila, ahora):
                 continue
-            reservada = _direct_execute(
+            reservada = bd.ejecutar_en(
                 conn,
                 "UPDATE notifications SET estado = 'enviando', ultimo_intento_at = ? "
                 "WHERE id = ? AND estado = ? AND intentos = ?",
@@ -1661,7 +1459,7 @@ def reintentar_notificaciones() -> dict:
             try:
                 ids = [int(i) for i in fila["proposal_ids"].split(",") if i.strip().isdigit()]
                 marcas = ", ".join("?" for _ in ids)
-                propuestas = [dict(p) for p in _direct_execute(
+                propuestas = [dict(p) for p in bd.ejecutar_en(
                     conn,
                     "SELECT id, capitulo, articulo, paragrafo, numeral, literal, tipo_cambio, created_at "  # nosec B608
                     f"FROM proposals WHERE cedula = ? AND id IN ({marcas}) ORDER BY id",
@@ -1669,20 +1467,20 @@ def reintentar_notificaciones() -> dict:
                 ).fetchall()] if ids else []
                 if not propuestas:
                     raise ValueError("las propuestas de la notificación ya no existen")
-                asociado = _direct_execute(
+                asociado = bd.ejecutar_en(
                     conn, "SELECT nombre FROM associates WHERE cedula = ?", (fila["cedula"],)
                 ).fetchone()
                 nombre = ((asociado["nombre"] if asociado else "") or "").strip()
                 mensaje = notificaciones.construir_mensaje(fila["destino"], nombre, propuestas, app.config["APP_NAME"])
                 notificaciones.enviar(mensaje)
-                _direct_execute(
+                bd.ejecutar_en(
                     conn,
                     "UPDATE notifications SET estado = 'enviado', intentos = ?, error = NULL, sent_at = ? WHERE id = ?",
                     (intentos, _ahora(), fila["id"]),
                 )
                 resumen["enviadas"] += 1
             except Exception as exc:  # noqa: BLE001 - se registra y se reintenta en otra ronda
-                _direct_execute(
+                bd.ejecutar_en(
                     conn, "UPDATE notifications SET estado = 'error', intentos = ?, error = ? WHERE id = ?",
                     (intentos, notificaciones.limpiar_error(exc), fila["id"]),
                 )
@@ -1891,7 +1689,7 @@ def admin_set_password():
         errores = validar_clave(password, request.form.get("password2") or "", info["correo"])
         if not errores:
             ahora = _ahora()
-            db = get_db()
+            db = bd.conexion()
             try:
                 usado = execute(
                     "UPDATE admin_password_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL",
@@ -1953,7 +1751,7 @@ def registrar_accion(accion: str, detalle: str = "", usuario_id=None, ip=None):
             (_ahora(), usuario_id, accion, str(detalle)[:1000], ip if ip is not None else client_ip()),
         )
     except Exception:
-        get_db().rollback()
+        bd.conexion().rollback()
         audit_log.exception("No fue posible registrar la acción %s en admin_audit", accion)
 
 
@@ -2007,7 +1805,7 @@ def admin_create_user():
             (nombre, correo, rol, _ahora()),
         )
     except Exception:
-        get_db().rollback()
+        bd.conexion().rollback()
         audit_log.exception("No fue posible crear el usuario del panel")
         flash("No fue posible crear el usuario. Verifique que el correo no esté registrado.", "error")
         return redirect(url_for("admin_users"))
@@ -2064,7 +1862,7 @@ def admin_user_active(user_id):
                 "UPDATE admin_password_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
                 (ahora, user_id), commit=False,
             )
-        get_db().commit()
+        bd.conexion().commit()
         audit_log.info("Usuario %s usuario=%s por=%s", "activado" if activo else "desactivado", user_id, yo["id"])
         registrar_accion("usuario_activado" if activo else "usuario_desactivado", f"usuario={user_id}")
         flash(f"{usuario['nombre']} quedó {'activo' if activo else 'inactivo'}.", "success")
@@ -2146,7 +1944,7 @@ def admin_dashboard():
 
 def _structure_has_reference(structure, reference):
     """Comprueba que una restricción provenga realmente del Estatuto procesado."""
-    return resolve_statute_reference(structure, reference) is not None
+    return resolver_referencia(structure, reference) is not None
 
 
 @app.route("/admin/restricciones/guardar", methods=["POST"])
@@ -2306,13 +2104,13 @@ def admin_load_associates():
         flash("El archivo no contiene registros válidos con cédula, nombre y fecha de expedición.", "error")
         return redirect(url_for("admin_dashboard", section="asociados"))
 
-    conn = get_db()
+    conn = bd.conexion()
     cur = conn.cursor()
     try:
         if mode == "reemplazar":
             cur.execute("DELETE FROM associates")
         cur.executemany(
-            _sql(
+            bd.adaptar_sql(
                 """
                 INSERT INTO associates(cedula, nombre, fecha_expedicion, correo, created_at)
                 VALUES (?, ?, ?, ?, ?)
@@ -2428,7 +2226,7 @@ def admin_load_statute():
 
     articulos, zonas = result.get("article_count", 0), len(result.get("items", []))
     try:
-        conn = get_db()
+        conn = bd.conexion()
         version_id = registrar_version_estatuto(
             conn, "carga", articulos=articulos, zonas=zonas,
             nombre_archivo=secure_filename(uploaded.filename), usuario_id=current_admin()["id"],
@@ -2687,7 +2485,7 @@ def admin_proposal_decide(proposal_id):
 
     ahora = _ahora()
     unifica_txt = ", ".join(f"#{d}" for d in destinos) or None
-    db = get_db()
+    db = bd.conexion()
     try:
         execute(
             "UPDATE proposals SET estado = ?, estado_observacion = ?, estado_usuario = ?, estado_at = ? WHERE id = ?",
@@ -2849,30 +2647,30 @@ def restablecer_admin(correo, nombre):
     if errores:
         raise click.ClickException(" ".join(errores))
     ahora = _ahora()
-    conn = _connect_database()
+    conn = bd.conectar()
     try:
-        existente = _direct_execute(conn, "SELECT id FROM admin_users WHERE correo = ?", (correo_n,)).fetchone()
+        existente = bd.ejecutar_en(conn, "SELECT id FROM admin_users WHERE correo = ?", (correo_n,)).fetchone()
         if existente:
             user_id = existente["id"]
-            _direct_execute(
+            bd.ejecutar_en(
                 conn,
                 "UPDATE admin_users SET rol = ?, activo = 1, password_hash = ?, updated_at = ? WHERE id = ?",
                 (ROL_ADMIN, generate_password_hash(clave), ahora, user_id),
             )
         else:
             nombre = " ".join(nombre.split())[:120] or correo_n.split("@", 1)[0]
-            _direct_execute(
+            bd.ejecutar_en(
                 conn,
                 "INSERT INTO admin_users (nombre, correo, rol, activo, password_hash, created_at) "
                 "VALUES (?, ?, ?, 1, ?, ?)",
                 (nombre, correo_n, ROL_ADMIN, generate_password_hash(clave), ahora),
             )
-            user_id = _direct_execute(conn, "SELECT id FROM admin_users WHERE correo = ?", (correo_n,)).fetchone()["id"]
-        _direct_execute(
+            user_id = bd.ejecutar_en(conn, "SELECT id FROM admin_users WHERE correo = ?", (correo_n,)).fetchone()["id"]
+        bd.ejecutar_en(
             conn, "UPDATE admin_password_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
             (ahora, user_id),
         )
-        _direct_execute(
+        bd.ejecutar_en(
             conn,
             "INSERT INTO admin_audit (created_at, usuario_id, accion, detalle, ip) VALUES (?, ?, ?, ?, ?)",
             (ahora, user_id, "restablecer_admin_consola", "acceso de emergencia", "consola"),

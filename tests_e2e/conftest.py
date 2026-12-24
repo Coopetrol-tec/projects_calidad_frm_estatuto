@@ -42,6 +42,7 @@ os.environ.update({
 })
 
 import app as appmod  # noqa: E402
+import bd  # noqa: E402
 
 CLAVE = "Frase-de-pruebas-e2e-7"
 ASOCIADO = {"cedula": "71234567", "fecha": "2015-06-15", "nombre": "Asociada de Prueba"}
@@ -52,9 +53,9 @@ COMISION = "comision-e2e@pruebas.coop"
 def _usuario(correo: str, rol: str, nombre: str) -> None:
     from werkzeug.security import generate_password_hash
 
-    conn = appmod._connect_database()
+    conn = bd.conectar()
     try:
-        appmod._direct_execute(
+        bd.ejecutar_en(
             conn,
             "INSERT INTO admin_users (nombre, correo, rol, activo, password_hash, created_at) "
             "VALUES (?, ?, ?, 1, ?, ?)",
@@ -68,9 +69,9 @@ def _usuario(correo: str, rol: str, nombre: str) -> None:
 def _cargar_asociados() -> None:
     """Carga la base con el mismo formulario del panel, desde un cliente de pruebas de Flask."""
     cliente = appmod.app.test_client()
-    conn = appmod._connect_database()
+    conn = bd.conectar()
     try:
-        uid, huella = appmod._direct_execute(
+        uid, huella = bd.ejecutar_en(
             conn, "SELECT id, password_hash FROM admin_users WHERE correo = ?", (ADMIN,)
         ).fetchone()
     finally:

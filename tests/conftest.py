@@ -41,6 +41,7 @@ os.environ.update({
 
 import app as appmod  # noqa: E402
 import notificaciones  # noqa: E402
+from propuestas import servicio as servicio_propuestas  # noqa: E402
 
 CSRF = "t" * 48
 
@@ -80,7 +81,7 @@ def app():
 def sin_cuota_diaria(monkeypatch):
     """Las pruebas registran muchas propuestas con las mismas cédulas el mismo día; la cuota se
     prueba aparte."""
-    monkeypatch.setattr(appmod, "MAX_PROPUESTAS_DIA", 10**6)
+    monkeypatch.setattr(servicio_propuestas, "MAX_PROPUESTAS_DIA", 10**6)
 
 
 @pytest.fixture(autouse=True)
