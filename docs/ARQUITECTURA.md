@@ -58,8 +58,9 @@ Dentro de cada contenedor:
 
 | Componente | Archivo | Responsabilidad |
 |---|---|---|
-| Aplicación web | `app.py` | Rutas del asociado y del panel, ingreso al panel y enlaces de acceso, carga de la base y del Estatuto; arma los demás módulos al arrancar |
+| Aplicación web | `app.py` | Rutas del asociado y del panel, carga de la base y del Estatuto; arma los demás módulos al arrancar |
 | Acceso a datos | `bd.py` | Conexión a SQLite o PostgreSQL, consultas con `?` en ambos motores, `INSERT` que devuelve el id |
+| Acceso al panel | `acceso/` | `claves.py` (reglas de la contraseña y comparación con la guardada, sin Flask ni base), `enlaces.py` (enlaces de un solo uso para crear o restablecer la contraseña), `usuarios.py` (administradores iniciales e ingreso con correo y contraseña) y `repositorio.py` (consultas de usuarios y enlaces) |
 | Sesiones | `sesiones/` | `tokens.py` (token CSRF y huella de los tokens guardados), `asociado.py` (sesión del asociado en `member_sessions`), `panel.py` (perfiles, usuario del panel y control de acceso por perfil) y `limites.py` (intentos fallidos en `limites_intentos`) |
 | Auditoría | `auditoria.py` | Registro `estatutos.auditoria`, IP del cliente y acciones del panel en `admin_audit` |
 | Fechas | `fechas.py` | Fecha actual en ISO 8601 con zona y formato para pantalla y Excel (filtro `fecha` de las plantillas) |

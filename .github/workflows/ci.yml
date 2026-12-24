@@ -75,7 +75,7 @@ jobs:
         run: python -m pip_audit --disable-pip -r requirements.lock -r requirements-dev.lock
 
       - name: Análisis estático de seguridad (bandit)
-        run: python -m bandit -q -r app.py auditoria.py bd.py fechas.py migraciones.py notificaciones.py propuestas serve.py sesiones utils -ll
+        run: python -m bandit -q -r acceso app.py auditoria.py bd.py fechas.py migraciones.py notificaciones.py propuestas serve.py sesiones utils -ll
 
       # Reglas y módulos revisados en pyproject.toml.
       - name: Estilo y errores frecuentes (ruff)
@@ -85,7 +85,7 @@ jobs:
         run: python -m mypy
 
       - name: Compilar código Python
-        run: python -m compileall -q app.py auditoria.py bd.py fechas.py migraciones.py notificaciones.py propuestas serve.py sesiones utils
+        run: python -m compileall -q acceso app.py auditoria.py bd.py fechas.py migraciones.py notificaciones.py propuestas serve.py sesiones utils
 
       - name: Validar scripts de despliegue
         run: |
@@ -112,7 +112,7 @@ jobs:
         run: pwsh -NoProfile -File tests/probar-despliegue.ps1
 
       - name: Ejecutar pruebas (cobertura mínima 75 %)
-        run: python -m pytest -q --cov=app --cov=auditoria --cov=bd --cov=fechas --cov=migraciones --cov=notificaciones --cov=propuestas --cov=sesiones --cov=utils --cov-report=term --cov-fail-under=75 tests
+        run: python -m pytest -q --cov=acceso --cov=app --cov=auditoria --cov=bd --cov=fechas --cov=migraciones --cov=notificaciones --cov=propuestas --cov=sesiones --cov=utils --cov-report=term --cov-fail-under=75 tests
 
       - name: Ejecutar pruebas con PostgreSQL
         env:

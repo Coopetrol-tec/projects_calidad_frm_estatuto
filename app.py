@@ -31,13 +31,23 @@ from flask import (
 )
 from openpyxl import load_workbook
 from werkzeug.middleware.proxy_fix import ProxyFix
-from werkzeug.security import check_password_hash, generate_password_hash, safe_join
+from werkzeug.security import generate_password_hash, safe_join
 from werkzeug.utils import secure_filename
 
 import bd
 import fechas
 import migraciones
 import notificaciones
+from acceso import repositorio as repositorio_acceso
+from acceso.claves import CLAVE_MIN, validar_clave
+from acceso.enlaces import (
+    MENSAJE_RECUPERACION,
+    enviar_enlace_clave,
+    token_vigente,
+    token_vigente_por_id,
+    url_publica_valida,
+)
+from acceso.usuarios import parse_admin_iniciales, seed_admin_users, usuario_que_ingresa
 from auditoria import audit_log, client_ip, registrar_accion
 from bd import execute, fetchall, fetchone
 from fechas import fecha_legible
@@ -75,8 +85,7 @@ from sesiones.panel import (
     current_admin,
     iniciar_sesion_admin,
 )
-from sesiones.tokens import csrf_token, csrf_valido, hash_token
-from utils import claves_comunes
+from sesiones.tokens import csrf_token, csrf_valido
 from utils.statute_parser import PARSER_VERSION, PdfFueraDeLimites, process_statute_pdf, revisar_limites
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -154,15 +163,7 @@ app.config.update(
     SESSION_COOKIE_SECURE=_env_flag("SESSION_COOKIE_SECURE", IS_PRODUCTION),
 )
 
-def _public_url_valida(value: str) -> bool:
-    try:
-        parsed = urlparse(value)
-    except ValueError:
-        return False
-    return parsed.scheme in {"https", "http"} and bool(parsed.netloc) and not parsed.query and not parsed.fragment
-
-
-if IS_PRODUCTION and not _public_url_valida(app.config["PUBLIC_URL"]):
+if IS_PRODUCTION and not url_publica_valida(app.config["PUBLIC_URL"]):
     raise RuntimeError(
         "PUBLIC_URL no está definida o no es válida (p. ej. https://sistemas.coopetrol.coop:8546/estatutos): "
         "sin ella no se pueden enviar los enlaces de acceso al panel."
@@ -592,134 +593,6 @@ def member_guard():
     return exigir_miembro(TEXTOS["persona"])
 
 
-CLAVE_MIN = 10
-CLAVE_MAX = 128
-TOKEN_VIGENCIA = timedelta(hours=1)
-# Se compara contra este hash cuando el correo no existe, para que la respuesta tarde lo mismo
-# y no delate qué correos tienen cuenta.
-_HASH_FICTICIO = generate_password_hash(secrets.token_hex(16))
-
-
-def validar_clave(clave: str, confirmacion: str, correo: str = "") -> list:
-    errores = []
-    if len(clave) < CLAVE_MIN:
-        errores.append(f"La contraseña debe tener al menos {CLAVE_MIN} caracteres.")
-    if len(clave) > CLAVE_MAX:
-        errores.append(f"La contraseña admite máximo {CLAVE_MAX} caracteres.")
-    if not any(c.isalpha() for c in clave) or not any(c.isdigit() for c in clave):
-        errores.append("La contraseña debe combinar letras y números.")
-    if correo and clave.strip().lower() in {correo.lower(), correo.split("@", 1)[0].lower()}:
-        errores.append("La contraseña no puede ser su correo.")
-    elif claves_comunes.es_comun(clave, correo):
-        errores.append(
-            "La contraseña es muy común o es una palabra conocida, un nombre o parte de su correo con "
-            "números o símbolos al inicio o al final. Use una frase de varias palabras."
-        )
-    if clave != confirmacion:
-        errores.append("Las dos contraseñas no coinciden.")
-    return errores
-
-
-def emitir_token_clave(user_id, motivo: str) -> str:
-    """Enlace nuevo de un solo uso, válido por TOKEN_VIGENCIA.
-
-    Los enlaces anteriores siguen sirviendo hasta que venzan: así nadie puede anular el enlace
-    de otra persona pidiendo uno nuevo con su correo. Al usar cualquiera, se anulan todos.
-    """
-    token = secrets.token_urlsafe(32)
-    ahora = datetime.now().astimezone()
-    execute(
-        "INSERT INTO admin_password_tokens (user_id, token_hash, motivo, expires_at, created_at) "
-        "VALUES (?, ?, ?, ?, ?)",
-        (
-            user_id, hash_token(token), motivo,
-            (ahora + TOKEN_VIGENCIA).isoformat(timespec="seconds"), ahora.isoformat(timespec="seconds"),
-        ),
-    )
-    return token
-
-
-_CONSULTA_ENLACE = """
-    SELECT t.id AS token_id, t.user_id, t.motivo, t.expires_at, u.nombre, u.correo, u.activo
-    FROM admin_password_tokens t JOIN admin_users u ON u.id = t.user_id
-    WHERE {condicion} AND t.used_at IS NULL
-"""
-
-
-def _token_si_vigente(row):
-    if not row or int(row["activo"]) != 1:
-        return None
-    vence = fechas.como_fecha(row["expires_at"])
-    if vence is None or vence < datetime.now().astimezone():
-        return None
-    return dict(row)
-
-
-def token_vigente(token: str):
-    if not token or len(token) > 100:
-        return None
-    return _token_si_vigente(fetchone(_CONSULTA_ENLACE.format(condicion="t.token_hash = ?"), (hash_token(token),)))
-
-
-def token_vigente_por_id(token_id):
-    if not isinstance(token_id, int):
-        return None
-    return _token_si_vigente(fetchone(_CONSULTA_ENLACE.format(condicion="t.id = ?"), (token_id,)))
-
-
-def enlace_clave(token: str) -> str:
-    """Enlace del correo. El token va en el fragmento (#t=...): el navegador no lo envía en la
-    URL, así que no queda en los registros de acceso del proxy ni de la aplicación."""
-    base = enlace_publico("admin_set_password")
-    return f"{base}#t={token}" if base else ""
-
-
-def enlace_publico(endpoint: str, **values) -> str:
-    """URL absoluta armada con PUBLIC_URL (nunca con el Host que envió el navegador)."""
-    base = app.config["PUBLIC_URL"]
-    if not _public_url_valida(base):
-        return ""
-    path = url_for(endpoint, **values)
-    root = request.script_root or ""
-    if root and path.startswith(root):
-        path = path[len(root):]
-    return base + path
-
-
-def _registrar_envio_acceso(user_id, motivo):
-    def done(estado, intentos, error):
-        registrar = audit_log.info if estado == "enviado" else audit_log.error
-        registrar(
-            "Correo de acceso usuario=%s motivo=%s estado=%s intentos=%s %s",
-            user_id, motivo, estado, intentos, error or "",
-        )
-    return done
-
-
-def enviar_enlace_clave(user, motivo: str) -> str:
-    """Emite el enlace y lo envía por correo en segundo plano.
-
-    Devuelve "" si el envío quedó en curso o el motivo por el que no se pudo enviar.
-    """
-    if not notificaciones.correo_configurado():
-        return "el envío de correo no está configurado en este servidor (EMAIL_HOST / DEFAULT_FROM_EMAIL)"
-    if not _public_url_valida(app.config["PUBLIC_URL"]):
-        return "falta PUBLIC_URL en la configuración del servidor"
-    token = emitir_token_clave(user["id"], motivo)
-    mensaje = notificaciones.construir_mensaje_acceso(
-        destino=user["correo"],
-        nombre=user["nombre"],
-        enlace=enlace_clave(token),
-        motivo=motivo,
-        app_name=app.config["APP_NAME"],
-        instancia=TEXTOS["Personas"],
-        horas_vigencia=int(TOKEN_VIGENCIA.total_seconds() // 3600),
-    )
-    notificaciones.enviar_en_segundo_plano(mensaje, _registrar_envio_acceso(user["id"], motivo))
-    audit_log.info("Enlace de acceso emitido usuario=%s motivo=%s", user["id"], motivo)
-    return ""
-
-
 def safe_external_url(value: str) -> bool:
     """Solo enlaces https:// (o http://) absolutos; evita javascript:, data:, etc."""
     try:
@@ -793,72 +666,6 @@ def _read_excel_associates(file_storage):
         return []
     idx = _associate_header_indexes(header)
     return [_fila_asociado(row, idx) for row in iterator]
-
-
-
-
-def parse_admin_iniciales(texto):
-    """ADMIN_INICIALES="Nombre <correo>; Nombre <correo>" → [(nombre, correo)].
-
-    Los nombres y correos de los administradores no van en el código (el repositorio es
-    público): se definen en el .env de cada servidor.
-    """
-    resultado: list[tuple[str, str]] = []
-    for posicion, parte in enumerate(re.split(r"[;\n]", texto or ""), start=1):
-        parte = parte.strip()
-        if not parte:
-            continue
-        coincidencia = re.fullmatch(r"(.*?)<([^<>]+)>", parte)
-        nombre, correo = (coincidencia.group(1), coincidencia.group(2)) if coincidencia else ("", parte)
-        correo = notificaciones.normalizar_correo(correo)
-        if not correo:
-            audit_log.error("ADMIN_INICIALES: la entrada %s no tiene un correo válido; se omite.", posicion)
-            continue
-        nombre = " ".join(nombre.split())[:120] or correo.split("@", 1)[0]
-        if correo not in {c for _, c in resultado}:
-            resultado.append((nombre, correo))
-    return resultado
-
-
-def seed_admin_users(entradas, conn=None):
-    """Crea como Administrador cada correo que aún no exista. Devuelve cuántos creó.
-
-    Un usuario ya existente no se toca: los cambios hechos en el panel (rol, desactivación)
-    se respetan aunque el correo siga en ADMIN_INICIALES.
-    """
-    propia = conn is None
-    conn = conn or bd.conectar()
-    creados = 0
-    try:
-        ahora = fechas.ahora()
-        for nombre, correo in entradas:
-            cur = bd.ejecutar_en(
-                conn,
-                "INSERT INTO admin_users (nombre, correo, rol, activo, created_at) VALUES (?, ?, ?, 1, ?) "
-                "ON CONFLICT (correo) DO NOTHING",
-                (nombre, correo, ROL_ADMIN, ahora),
-            )
-            creados += max(cur.rowcount, 0)
-        cur = bd.ejecutar_en(
-            conn, "SELECT COUNT(*) AS total FROM admin_users WHERE activo = 1 AND rol = ?", (ROL_ADMIN,)
-        )
-        fila = cur.fetchone()
-        activos = int(fila["total"] if hasattr(fila, "keys") else fila[0])
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        if propia:
-            conn.close()
-    if creados:
-        audit_log.info("Administradores iniciales creados=%s", creados)
-    if not activos:
-        audit_log.warning(
-            "No hay administradores activos: defina ADMIN_INICIALES en el .env o use "
-            "'python -m flask --app app restablecer-admin <correo>'."
-        )
-    return creados
 
 
 def get_statute_restrictions():
@@ -1281,55 +1088,49 @@ def admin_login():
     user = current_admin()
     if user:
         return redirect(admin_landing(user["rol"]))
-
     correo_form = ""
     if request.method == "POST":
-        ip = client_ip()
         correo_form = (request.form.get("correo") or "").strip()[:254]
-        correo = notificaciones.normalizar_correo(correo_form)
-        clave_limite = correo or correo_form.lower()
-        espera = max(admin_login_limiter.remaining(ip), admin_correo_limiter.remaining(clave_limite))
-        if espera:
-            audit_log.warning(
-                "Login admin bloqueado por exceso de intentos ip=%s correo=%s",
-                ip, notificaciones.enmascarar_correo(correo),
-            )
-            flash(
-                f"Demasiados intentos fallidos. Espere {texto_espera(espera)} e intente nuevamente, "
-                "o use «¿Primer ingreso u olvidó su contraseña?» para definir una nueva.",
-                "error",
-            )
-            return render_template("admin_login.html", correo=correo_form), 429
+        respuesta = _intentar_ingreso(correo_form, request.form.get("password") or "")
+        if respuesta is not None:
+            return respuesta
+    return render_template("admin_login.html", correo=correo_form)
 
-        password = request.form.get("password") or ""
-        row = fetchone(
-            "SELECT id, rol, activo, password_hash FROM admin_users WHERE correo = ?", (correo,)
-        ) if correo else None
-        guardado = row["password_hash"] if row and row["password_hash"] else _HASH_FICTICIO
-        try:
-            coincide = check_password_hash(guardado, password) and bool(password) and len(password) <= CLAVE_MAX
-        except ValueError:
-            coincide = False
-        if coincide and row and row["password_hash"] and int(row["activo"]) == 1 and row["rol"] in ROLES:
-            admin_login_limiter.reset(ip)
-            admin_correo_limiter.reset(clave_limite)
-            iniciar_sesion_admin(row["id"], row["password_hash"])
-            execute("UPDATE admin_users SET last_login_at = ? WHERE id = ?", (fechas.ahora(), row["id"]))
-            audit_log.info("Login admin exitoso usuario=%s rol=%s ip=%s", row["id"], row["rol"], ip)
-            registrar_accion("ingreso", f"rol={row['rol']}", usuario_id=row["id"])
-            return redirect(admin_landing(row["rol"]))
+
+def _intentar_ingreso(correo_form, password):
+    """POST de /admin. Devuelve la redirección al ingresar o la respuesta 429 si hay bloqueo; None
+    si el correo o la contraseña no coinciden (con el mensaje en flash)."""
+    ip = client_ip()
+    correo = notificaciones.normalizar_correo(correo_form)
+    clave_limite = correo or correo_form.lower()
+    espera = max(admin_login_limiter.remaining(ip), admin_correo_limiter.remaining(clave_limite))
+    if espera:
+        audit_log.warning(
+            "Login admin bloqueado por exceso de intentos ip=%s correo=%s",
+            ip, notificaciones.enmascarar_correo(correo),
+        )
+        flash(
+            f"Demasiados intentos fallidos. Espere {texto_espera(espera)} e intente nuevamente, "
+            "o use «¿Primer ingreso u olvidó su contraseña?» para definir una nueva.",
+            "error",
+        )
+        return render_template("admin_login.html", correo=correo_form), 429
+
+    usuario = usuario_que_ingresa(correo, password)
+    if usuario is None:
         admin_login_limiter.register_failure(ip)
         admin_correo_limiter.register_failure(clave_limite)
         audit_log.warning("Login admin fallido ip=%s correo=%s", ip, notificaciones.enmascarar_correo(correo))
         flash("Correo o contraseña incorrectos.", "error")
+        return None
 
-    return render_template("admin_login.html", correo=correo_form)
-
-
-MENSAJE_RECUPERACION = (
-    "Si el correo corresponde a un usuario activo del panel, en unos minutos recibirá un enlace "
-    "para crear o restablecer su contraseña. El enlace vence en 1 hora y sirve una sola vez."
-)
+    admin_login_limiter.reset(ip)
+    admin_correo_limiter.reset(clave_limite)
+    iniciar_sesion_admin(usuario["id"], usuario["password_hash"])
+    repositorio_acceso.registrar_ingreso(usuario["id"], fechas.ahora())
+    audit_log.info("Login admin exitoso usuario=%s rol=%s ip=%s", usuario["id"], usuario["rol"], ip)
+    registrar_accion("ingreso", f"rol={usuario['rol']}", usuario_id=usuario["id"])
+    return redirect(admin_landing(usuario["rol"]))
 
 
 @app.route("/admin/recuperar", methods=["GET", "POST"])
@@ -1352,22 +1153,24 @@ def admin_forgot():
         recuperacion_ip_limiter.register_failure(ip)
         if correo:
             recuperacion_correo_limiter.register_failure(correo)
-            row = fetchone(
-                "SELECT id, nombre, correo, activo, password_hash FROM admin_users WHERE correo = ?", (correo,)
-            )
-            if row and int(row["activo"]) == 1:
-                motivo = "recuperacion" if row["password_hash"] else "activacion"
-                problema = enviar_enlace_clave(dict(row), motivo)
-                if problema:
-                    audit_log.error("No se envió el enlace de acceso usuario=%s: %s", row["id"], problema)
-            else:
-                audit_log.info(
-                    "Recuperación pedida para un correo sin cuenta activa ip=%s correo=%s",
-                    ip, notificaciones.enmascarar_correo(correo),
-                )
+            _enviar_enlace_de_recuperacion(correo, ip)
         flash(MENSAJE_RECUPERACION, "success")
         return redirect(url_for("admin_login"))
     return render_template("admin_forgot.html")
+
+
+def _enviar_enlace_de_recuperacion(correo, ip):
+    fila = repositorio_acceso.usuario_por_correo(correo)
+    if not fila or int(fila["activo"]) != 1:
+        audit_log.info(
+            "Recuperación pedida para un correo sin cuenta activa ip=%s correo=%s",
+            ip, notificaciones.enmascarar_correo(correo),
+        )
+        return
+    motivo = "recuperacion" if fila["password_hash"] else "activacion"
+    problema = enviar_enlace_clave(dict(fila), motivo, TEXTOS["Personas"])
+    if problema:
+        audit_log.error("No se envió el enlace de acceso usuario=%s: %s", fila["id"], problema)
 
 
 def _abrir_enlace_clave(token: str):
@@ -1408,45 +1211,29 @@ def admin_set_password():
         password = request.form.get("password") or ""
         errores = validar_clave(password, request.form.get("password2") or "", info["correo"])
         if not errores:
-            ahora = fechas.ahora()
-            db = bd.conexion()
-            try:
-                usado = execute(
-                    "UPDATE admin_password_tokens SET used_at = ? WHERE id = ? AND used_at IS NULL",
-                    (ahora, info["token_id"]), commit=False,
-                ).rowcount
-                if usado != 1:  # dos envíos simultáneos del mismo enlace: solo vale el primero
-                    db.rollback()
-                    session.pop("clave_token_id", None)
-                    return render_template("admin_set_password.html", valido=False), 404
-                # Usado un enlace, los demás del mismo usuario dejan de servir.
-                execute(
-                    "UPDATE admin_password_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
-                    (ahora, info["user_id"]), commit=False,
-                )
-                execute(
-                    "UPDATE admin_users SET password_hash = ?, updated_at = ? WHERE id = ?",
-                    (generate_password_hash(password), ahora, info["user_id"]), commit=False,
-                )
-                db.commit()
-            except Exception:
-                db.rollback()
-                raise
-            # Quien tiene el enlace es dueño del correo: se levanta el bloqueo por intentos fallidos.
-            admin_correo_limiter.reset(info["correo"])
-            audit_log.info(
-                "Contraseña definida con enlace usuario=%s motivo=%s ip=%s",
-                info["user_id"], info["motivo"], client_ip(),
-            )
-            registrar_accion("clave_definida_con_enlace", f"motivo={info['motivo']}", usuario_id=info["user_id"])
-            session.clear()
-            flash("Contraseña guardada. Ya puede ingresar con su correo y la nueva contraseña.", "success")
-            return redirect(url_for("admin_login"))
+            return _guardar_clave_con_enlace(info, password)
 
     return render_template(
         "admin_set_password.html", valido=True, info=info, errores=errores,
         clave_min=CLAVE_MIN,
     ), (422 if errores else 200)
+
+
+def _guardar_clave_con_enlace(info, password):
+    if not repositorio_acceso.definir_clave_con_enlace(
+            info["token_id"], info["user_id"], generate_password_hash(password), fechas.ahora()):
+        session.pop("clave_token_id", None)  # dos envíos simultáneos del mismo enlace: solo vale el primero
+        return render_template("admin_set_password.html", valido=False), 404
+    # Quien tiene el enlace es dueño del correo: se levanta el bloqueo por intentos fallidos.
+    admin_correo_limiter.reset(info["correo"])
+    audit_log.info(
+        "Contraseña definida con enlace usuario=%s motivo=%s ip=%s",
+        info["user_id"], info["motivo"], client_ip(),
+    )
+    registrar_accion("clave_definida_con_enlace", f"motivo={info['motivo']}", usuario_id=info["user_id"])
+    session.clear()
+    flash("Contraseña guardada. Ya puede ingresar con su correo y la nueva contraseña.", "success")
+    return redirect(url_for("admin_login"))
 
 
 @app.route("/admin/clave/<token>")
@@ -1457,26 +1244,14 @@ def admin_set_password_anterior(token):
 
 
 # --- Usuarios del panel (solo Administrador) ---------------------------------
-def _usuario_por_id(user_id):
-    row = fetchone("SELECT id, nombre, correo, rol, activo, password_hash FROM admin_users WHERE id = ?", (user_id,))
-    return dict(row) if row else None
-
-
 @app.route("/admin/usuarios")
 def admin_users():
     guard = admin_guard()
     if guard:
         return guard
-    rows = fetchall(
-        """
-        SELECT id, nombre, correo, rol, activo, created_at, last_login_at,
-               CASE WHEN password_hash IS NULL THEN 0 ELSE 1 END AS tiene_clave
-        FROM admin_users ORDER BY activo DESC, nombre
-        """
-    )
     return render_template(
-        "admin_users.html", usuarios=rows, correo_configurado=notificaciones.correo_configurado(),
-        volver_a="resumen",
+        "admin_users.html", usuarios=repositorio_acceso.listar_usuarios(),
+        correo_configurado=notificaciones.correo_configurado(), volver_a="resumen",
     )
 
 
@@ -1498,23 +1273,20 @@ def admin_create_user():
     if not nombre or not correo or rol not in ROLES:
         flash("Escriba el nombre, un correo válido y el perfil del usuario.", "error")
         return redirect(url_for("admin_users"))
-    if fetchone("SELECT id FROM admin_users WHERE correo = ?", (correo,)):
+    if repositorio_acceso.usuario_por_correo(correo):
         flash("Ya existe un usuario con ese correo.", "error")
         return redirect(url_for("admin_users"))
     try:
-        execute(
-            "INSERT INTO admin_users (nombre, correo, rol, activo, created_at) VALUES (?, ?, ?, 1, ?)",
-            (nombre, correo, rol, fechas.ahora()),
-        )
+        nuevo_id = repositorio_acceso.crear_usuario(nombre, correo, rol, fechas.ahora())
     except Exception:
-        bd.conexion().rollback()
         audit_log.exception("No fue posible crear el usuario del panel")
         flash("No fue posible crear el usuario. Verifique que el correo no esté registrado.", "error")
         return redirect(url_for("admin_users"))
-    nuevo = dict(fetchone("SELECT id, nombre, correo, rol FROM admin_users WHERE correo = ?", (correo,)))
-    audit_log.info("Usuario del panel creado usuario=%s rol=%s por=%s", nuevo["id"], rol, admin_en_sesion()["id"])
-    registrar_accion("usuario_creado", f"usuario={nuevo['id']} rol={rol}")
-    problema = enviar_enlace_clave(nuevo, "activacion")
+    audit_log.info("Usuario del panel creado usuario=%s rol=%s por=%s", nuevo_id, rol, admin_en_sesion()["id"])
+    registrar_accion("usuario_creado", f"usuario={nuevo_id} rol={rol}")
+    problema = enviar_enlace_clave(
+        {"id": nuevo_id, "nombre": nombre, "correo": correo, "rol": rol}, "activacion", TEXTOS["Personas"]
+    )
     _avisar_envio(
         problema, f"Usuario creado. Enviamos a {correo} el enlace para crear su contraseña (vence en 1 hora)."
     )
@@ -1528,13 +1300,13 @@ def admin_user_role(user_id):
         return guard
     yo = admin_en_sesion()
     rol = request.form.get("rol") or ""
-    usuario = _usuario_por_id(user_id)
+    usuario = repositorio_acceso.usuario_por_id(user_id)
     if not usuario or rol not in ROLES:
         flash("Usuario o perfil no válido.", "error")
     elif user_id == yo["id"] and rol != ROL_ADMIN:
         flash("No puede quitarse a sí mismo el perfil de Administrador.", "error")
     elif usuario["rol"] != rol:
-        execute("UPDATE admin_users SET rol = ?, updated_at = ? WHERE id = ?", (rol, fechas.ahora(), user_id))
+        repositorio_acceso.cambiar_rol(user_id, rol, fechas.ahora())
         audit_log.info("Perfil cambiado usuario=%s %s->%s por=%s", user_id, usuario["rol"], rol, yo["id"])
         registrar_accion("perfil_cambiado", f"usuario={user_id} {usuario['rol']}->{rol}")
         flash(f"{usuario['nombre']} ahora tiene el perfil {ROLES[rol]}.", "success")
@@ -1548,23 +1320,13 @@ def admin_user_active(user_id):
         return guard
     yo = admin_en_sesion()
     activo = request.form.get("activo") == "1"
-    usuario = _usuario_por_id(user_id)
+    usuario = repositorio_acceso.usuario_por_id(user_id)
     if not usuario:
         flash("Usuario no encontrado.", "error")
     elif user_id == yo["id"] and not activo:
         flash("No puede desactivarse a sí mismo.", "error")
     else:
-        ahora = fechas.ahora()
-        execute(
-            "UPDATE admin_users SET activo = ?, updated_at = ? WHERE id = ?",
-            (1 if activo else 0, ahora, user_id), commit=False,
-        )
-        if not activo:  # sus enlaces pendientes dejan de servir
-            execute(
-                "UPDATE admin_password_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
-                (ahora, user_id), commit=False,
-            )
-        bd.conexion().commit()
+        repositorio_acceso.cambiar_activo(user_id, activo, fechas.ahora())
         audit_log.info("Usuario %s usuario=%s por=%s", "activado" if activo else "desactivado", user_id, yo["id"])
         registrar_accion("usuario_activado" if activo else "usuario_desactivado", f"usuario={user_id}")
         flash(f"{usuario['nombre']} quedó {'activo' if activo else 'inactivo'}.", "success")
@@ -1576,14 +1338,14 @@ def admin_user_link(user_id):
     guard = admin_guard()
     if guard:
         return guard
-    usuario = _usuario_por_id(user_id)
+    usuario = repositorio_acceso.usuario_por_id(user_id)
     if not usuario:
         flash("Usuario no encontrado.", "error")
     elif int(usuario["activo"]) != 1:
         flash("Active el usuario antes de enviarle el enlace.", "error")
     else:
         motivo = "recuperacion" if usuario["password_hash"] else "activacion"
-        problema = enviar_enlace_clave(usuario, motivo)
+        problema = enviar_enlace_clave(usuario, motivo, TEXTOS["Personas"])
         audit_log.info("Enlace reenviado usuario=%s por=%s", user_id, admin_en_sesion()["id"])
         registrar_accion("enlace_reenviado", f"usuario={user_id} motivo={motivo}")
         _avisar_envio(problema, f"Enviamos a {usuario['correo']} un enlace nuevo (vence en 1 hora).")
@@ -2146,41 +1908,10 @@ def restablecer_admin(correo, nombre):
     errores = validar_clave(clave, clave, correo_n)
     if errores:
         raise click.ClickException(" ".join(errores))
-    ahora = fechas.ahora()
-    conn = bd.conectar()
-    try:
-        existente = bd.ejecutar_en(conn, "SELECT id FROM admin_users WHERE correo = ?", (correo_n,)).fetchone()
-        if existente:
-            user_id = existente["id"]
-            bd.ejecutar_en(
-                conn,
-                "UPDATE admin_users SET rol = ?, activo = 1, password_hash = ?, updated_at = ? WHERE id = ?",
-                (ROL_ADMIN, generate_password_hash(clave), ahora, user_id),
-            )
-        else:
-            nombre = " ".join(nombre.split())[:120] or correo_n.split("@", 1)[0]
-            bd.ejecutar_en(
-                conn,
-                "INSERT INTO admin_users (nombre, correo, rol, activo, password_hash, created_at) "
-                "VALUES (?, ?, ?, 1, ?, ?)",
-                (nombre, correo_n, ROL_ADMIN, generate_password_hash(clave), ahora),
-            )
-            user_id = bd.ejecutar_en(conn, "SELECT id FROM admin_users WHERE correo = ?", (correo_n,)).fetchone()["id"]
-        bd.ejecutar_en(
-            conn, "UPDATE admin_password_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
-            (ahora, user_id),
-        )
-        bd.ejecutar_en(
-            conn,
-            "INSERT INTO admin_audit (created_at, usuario_id, accion, detalle, ip) VALUES (?, ?, ?, ?, ?)",
-            (ahora, user_id, "restablecer_admin_consola", "acceso de emergencia", "consola"),
-        )
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
+    nombre = " ".join(nombre.split())[:120] or correo_n.split("@", 1)[0]
+    user_id = repositorio_acceso.restablecer_administrador(
+        correo_n, nombre, ROL_ADMIN, generate_password_hash(clave), fechas.ahora()
+    )
     audit_log.warning("Acceso de emergencia: administrador restablecido por consola usuario=%s", user_id)
     click.echo(f"Listo: {correo_n} es Administrador activo y ya puede ingresar al panel.")
 

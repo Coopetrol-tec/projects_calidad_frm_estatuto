@@ -136,7 +136,8 @@ CI falla si no corresponden.
 ## 7. Archivos principales
 
 ```text
-app.py                  aplicación Flask (rutas, seguridad, ingreso al panel)
+acceso/                 ingreso al panel: contraseñas, enlaces de acceso y usuarios
+app.py                  aplicación Flask (rutas y seguridad)
 auditoria.py            pista de auditoría (registro y tabla admin_audit)
 bd.py                   acceso a la base (SQLite o PostgreSQL)
 fechas.py               fechas guardadas (ISO 8601) y su formato en pantalla y Excel

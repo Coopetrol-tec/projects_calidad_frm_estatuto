@@ -6,6 +6,7 @@ import psycopg
 import pytest
 from werkzeug.security import generate_password_hash
 
+from acceso.enlaces import emitir_token_clave
 from conftest import CSRF, cliente
 from propuestas import servicio as servicio_propuestas
 from propuestas.referencias import CAMPOS_REFERENCIA, regla_que_bloquea
@@ -110,8 +111,8 @@ def test_cinco_fallos_bloquean_la_cedula(app, asociado):
 
 def test_enlace_de_contraseña_y_auditoria(app, pg, usuario):
     with app.app.test_request_context():
-        primero = app.emitir_token_clave(usuario[0], "recuperacion")
-        segundo = app.emitir_token_clave(usuario[0], "recuperacion")
+        primero = emitir_token_clave(usuario[0], "recuperacion")
+        segundo = emitir_token_clave(usuario[0], "recuperacion")
     c = cliente(app)
     assert c.post("/admin/clave", data={"_csrf_token": CSRF, "accion": "abrir", "token": primero}).status_code == 303
     r = c.post("/admin/clave", data={"_csrf_token": CSRF, "accion": "guardar",

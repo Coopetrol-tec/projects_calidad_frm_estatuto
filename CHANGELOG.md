@@ -21,6 +21,11 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
   (`limites.py`). La pista de auditoría pasa a `auditoria.py`. El ingreso, la salida y los
   vencimientos funcionan igual. Un token de seguridad con caracteres no ASCII ahora se rechaza
   con el mismo mensaje que cualquier token inválido (antes respondía un error del servidor).
+- El ingreso al panel también sale de `app.py`, a `acceso/`: las reglas de la contraseña
+  (`claves.py`), los enlaces para crearla o restablecerla (`enlaces.py`), los administradores
+  iniciales y la verificación del ingreso (`usuarios.py`) y sus consultas (`repositorio.py`). El
+  ingreso, la recuperación, la administración de usuarios y el comando `restablecer-admin`
+  funcionan igual. Pruebas propias en `tests/test_acceso.py`.
 - El CI rechaza funciones con complejidad ciclomática mayor a 15 (`ruff`, regla C901) y exige tipos
   en las firmas de los módulos nuevos (`mypy`).
 
