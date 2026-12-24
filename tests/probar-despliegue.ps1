@@ -103,6 +103,31 @@ Ok ($d.Servidor -eq "172.26.144.1" -and $d.Puerto -eq 5433 -and $d.Base -eq "est
 $d = Get-DestinoPg "postgres://usr:a:b@host/db_emp"
 Ok ($d.Servidor -eq "host" -and $d.Puerto -eq 5432 -and $d.Base -eq "db_emp") "destino: puerto por defecto"
 Ok (Rechaza { Get-DestinoPg "postgresql://host:5432" } "formato") "destino: sin base se rechaza"
+Ok ((Test-DireccionLocal "127.0.0.1") -and (Test-DireccionLocal "localhost")) "local: 127.0.0.1 y localhost"
+Ok (Test-DireccionLocal ([Environment]::MachineName)) "local: nombre del equipo"
+$ipPropia = [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() |
+    ForEach-Object { $_.GetIPProperties().UnicastAddresses } | ForEach-Object { $_.Address } |
+    Where-Object { $_.AddressFamily -eq "InterNetwork" -and -not [Net.IPAddress]::IsLoopback($_) } |
+    Select-Object -First 1
+if ($ipPropia) { Ok (Test-DireccionLocal $ipPropia.ToString()) "local: IP de una interfaz propia ($ipPropia)" }
+Ok (-not (Test-DireccionLocal "203.0.113.10") -and -not (Test-DireccionLocal "db.example.org")) "local: dirección ajena no es local"
+
+# --- Contenedor de Windows (actualizar.ps1) --------------------------------------------------
+# «docker» se reemplaza por una función que registra la llamada: se prueba el comando exacto.
+$limites = Get-LimitesContenedor
+Ok ($limites[0] -eq "--memory" -and $limites[1] -eq "2g" -and $limites[2] -eq "--cpus" -and
+    [int]$limites[3] -ge 1 -and [int]$limites[3] -le 2) "límites: $($limites -join ' ')"
+function docker { $script:llamada = $args; $global:LASTEXITCODE = $script:codigoDocker }
+$vols = @("-v", "est_data:C:\app\data", "-v", "est_pages:C:\app\static\generated\pages")
+$script:codigoDocker = 0
+$ok = Set-PermisosVolumenes "coopetrol/estatutos:windows-1.5.0" $vols
+$esperado = @("run", "--rm", "--isolation", "process", "--user", "ContainerAdministrator") + $vols + @(
+    "coopetrol/estatutos:windows-1.5.0", "cmd", "/c",
+    "icacls C:\app\data /grant *S-1-5-93-2-2:(OI)(CI)M /Q && icacls C:\app\static\generated\pages /grant *S-1-5-93-2-2:(OI)(CI)M /Q")
+Ok ($ok -eq $true -and ($script:llamada -join "|") -eq ($esperado -join "|")) "permisos de volúmenes: comando como ContainerAdministrator"
+$script:codigoDocker = 1
+Ok ((Set-PermisosVolumenes "img" $vols) -eq $false) "permisos de volúmenes: informa la falla"
+Remove-Item Function:\docker
 
 Remove-Item $tmp -Recurse -Force
 Write-Host "Fallos: $script:fallos"

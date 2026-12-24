@@ -1,9 +1,9 @@
 # CI/CD del formulario de propuestas al Estatuto.
 #
-#   develop ── push ──► Pruebas ──► Desplegar en QA            (runner self-hosted del servidor QA)
+#   develop ── push ──► Pruebas + E2E ──► Desplegar en QA            (runner self-hosted del servidor QA)
 #   main ◄── PR desde develop (solo lo fusiona Coopetrol-tec)
-#   main ──── push ──► Pruebas ──► Desplegar en producción     (espera aprobación en el entorno
-#                                   └─► Publicar tag vX.Y.Z      "produccion"; runner Windows)
+#   main ──── push ──► Pruebas + E2E + Imagen Windows ──► Desplegar en producción  (espera aprobación
+#                                         └─► Publicar tag vX.Y.Z      en "produccion"; runner Windows)
 #
 # Ver docs/FLUJO_CI_CD.md para la configuración de GitHub y de los runners.
 name: CI/CD
@@ -75,10 +75,17 @@ jobs:
         run: python -m pip_audit --disable-pip -r requirements.lock -r requirements-dev.lock
 
       - name: Análisis estático de seguridad (bandit)
-        run: python -m bandit -q -r app.py notificaciones.py serve.py utils -ll
+        run: python -m bandit -q -r app.py migraciones.py notificaciones.py serve.py utils -ll
+
+      # Reglas y módulos revisados en pyproject.toml.
+      - name: Estilo y errores frecuentes (ruff)
+        run: python -m ruff check --output-format=github .
+
+      - name: Tipos (mypy)
+        run: python -m mypy
 
       - name: Compilar código Python
-        run: python -m compileall -q app.py notificaciones.py seguridad.py serve.py utils
+        run: python -m compileall -q app.py migraciones.py notificaciones.py seguridad.py serve.py utils
 
       - name: Validar scripts de despliegue
         run: |
@@ -102,12 +109,67 @@ jobs:
         run: pwsh -NoProfile -File tests/probar-despliegue.ps1
 
       - name: Ejecutar pruebas (cobertura mínima 75 %)
-        run: python -m pytest -q --cov=app --cov=notificaciones --cov=utils --cov-report=term --cov-fail-under=75 tests
+        run: python -m pytest -q --cov=app --cov=migraciones --cov=notificaciones --cov=utils --cov-report=term --cov-fail-under=75 tests
 
       - name: Ejecutar pruebas con PostgreSQL
         env:
           PRUEBAS_POSTGRES_URL: postgresql://pruebas:pruebas@localhost:5432/estatutos_pruebas
         run: python -m pytest -q tests_pg
+
+  e2e:
+    name: Extremo a extremo y accesibilidad
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Configurar Python 3.12
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements*.lock
+
+      - name: Instalar dependencias
+        run: pip install --require-hashes -r requirements-dev.lock
+
+      # Asociado, Comisión y Administrador en el navegador; axe-core revisa cada pantalla
+      # (WCAG 2.1 A y AA) y falla ante hallazgos graves o críticos. Usa el Google Chrome que trae
+      # el runner: sin descargar navegadores ni paquetes del sistema.
+      - name: Recorridos en el navegador
+        run: python -m pytest -q -rA tests_e2e --browser-channel chrome
+
+  imagen-windows:
+    name: Imagen de Windows sin privilegios
+    # La imagen de producción, construida y probada como la despliega deploy\actualizar.ps1. No
+    # frena el despliegue a QA (que usa la imagen de Linux), pero sí el de producción.
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # En algunos runners el servicio de Docker no está en marcha al empezar el job.
+      - name: Iniciar Docker
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Continue"
+          if ((Get-Service docker).Status -ne "Running") { Start-Service docker }
+          for ($i = 0; $i -lt 60; $i++) {
+            docker version --format "Docker {{.Server.Version}} ({{.Server.Os}})" 2>$null
+            if ($LASTEXITCODE -eq 0) { exit 0 }
+            Start-Sleep -Seconds 2
+          }
+          Write-Host "::error::Docker no respondió."; exit 1
+
+      - name: Construir la imagen
+        run: docker build -f Dockerfile.windows -t estatutos:prueba .
+
+      # ContainerUser, volúmenes de una versión anterior, límites de recursos y healthcheck.
+      - name: Probar la imagen
+        shell: powershell
+        run: .\tests\probar-imagen-windows.ps1 -Imagen estatutos:prueba
 
   version:
     name: Versión nueva
@@ -141,7 +203,7 @@ jobs:
 
   desplegar-qa:
     name: Desplegar en QA
-    needs: pruebas
+    needs: [pruebas, e2e]
     # Solo pushes a develop del propio repositorio (nunca PR ni forks: el runner es interno).
     # CICD_QA_ACTIVO=true (variable del repositorio) activa el despliegue una vez instalado el runner.
     if: vars.CICD_QA_ACTIVO == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/develop' && github.repository == 'Coopetrol-tec/projects_calidad_frm_estatuto'
@@ -163,7 +225,7 @@ jobs:
 
   desplegar-produccion:
     name: Desplegar en producción
-    needs: pruebas
+    needs: [pruebas, e2e, imagen-windows]
     # CICD_PRODUCCION_ACTIVO=true se define SOLO después de exigir aprobación en el entorno.
     if: vars.CICD_PRODUCCION_ACTIVO == 'true' && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'Coopetrol-tec/projects_calidad_frm_estatuto'
     runs-on: [self-hosted, windows, estatutos-prod]

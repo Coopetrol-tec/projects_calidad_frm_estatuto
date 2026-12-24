@@ -169,9 +169,31 @@
           <a class="btn btn--outline btn--small" href="{{ url_for('statute_pdf') }}" target="_blank" rel="noopener">Ver PDF</a>
         </div>
         {% endif %}
+        {% if statute_versions %}
+        <div class="table-wrap">
+          <table class="clean-table" aria-label="Versiones del Estatuto">
+            <thead><tr><th scope="col">Versión</th><th scope="col">Fecha</th><th scope="col">Origen</th><th scope="col">Artículos</th><th scope="col">Propuestas</th><th scope="col">PDF</th></tr></thead>
+            <tbody>
+              {% for v in statute_versions %}
+              <tr>
+                <td>#{{ v.id }}{% if v.vigente %} <span class="table-tag">Vigente</span>{% endif %}</td>
+                <td>{{ v.cargado_at|fecha }}</td>
+                <td>{{ origenes_version.get(v.origen, v.origen) }}</td>
+                <td>{{ v.articulos }}</td>
+                <td>{{ v.propuestas }}</td>
+                <td><a href="{{ url_for('admin_statute_version_pdf', version_id=v.id) }}" target="_blank" rel="noopener">Ver PDF de la versión {{ v.id }}</a></td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% endif %}
         <form method="post" action="{{ url_for('admin_load_statute') }}" enctype="multipart/form-data" class="admin-form">
           <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
           <label class="field"><span>Reemplazar documento</span><input type="file" name="estatuto" accept=".pdf,application/pdf" required><small>Al cargarlo, el sistema regenerará automáticamente las zonas seleccionables.</small></label>
+          {% if stats.proposals %}
+          <label class="consent-row"><input type="checkbox" name="confirmar_reemplazo" required> <span>Hay {{ stats.proposals }} propuestas registradas. Entiendo que seguirán asociadas a la versión del Estatuto sobre la que se hicieron y que debo revisar los textos no editables después del reemplazo.</span></label>
+          {% endif %}
           <div><button class="btn btn--primary" type="submit">Actualizar Estatuto</button></div>
         </form>
       </section>

@@ -12,6 +12,9 @@ eliminación, y para que la Comisión las revise.
 
 Despliegue y operación: [DESPLIEGUE_DOCKER.md](DESPLIEGUE_DOCKER.md). Ramas y CI/CD:
 [docs/FLUJO_CI_CD.md](docs/FLUJO_CI_CD.md). Historial: [CHANGELOG.md](CHANGELOG.md).
+Requisitos y criterios de aceptación: [docs/REQUISITOS.md](docs/REQUISITOS.md). Arquitectura,
+modelo de datos y decisiones: [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md). Recuperación ante
+fallas e incidentes: [docs/PLAN_RECUPERACION.md](docs/PLAN_RECUPERACION.md).
 
 ## Funcionalidades
 
@@ -62,7 +65,20 @@ $env:PRUEBAS_POSTGRES_URL = "postgresql://usuario@127.0.0.1:5432/base_de_pruebas
 python -m pytest -q tests_pg
 ```
 
-El CI ejecuta las dos, con cobertura mínima del 75 %, además de `bandit` y `pip-audit`.
+El CI ejecuta las dos, con cobertura mínima del 75 %, además de `bandit`, `pip-audit`, `ruff` y
+`mypy`. Las dos últimas se configuran en `pyproject.toml` y se corren igual en local:
+
+```powershell
+python -m ruff check .
+python -m mypy
+```
+
+`tests_e2e/` recorre los flujos en un navegador real y revisa la accesibilidad con axe-core:
+
+```powershell
+python -m playwright install chromium            # una vez; o use Edge: --browser-channel msedge
+python -m pytest -q tests_e2e
+```
 
 ## 3. Acceso al panel
 
@@ -117,15 +133,40 @@ CI falla si no corresponden.
 
 ```text
 app.py                  aplicación Flask (rutas, seguridad, base de datos)
+migraciones.py          esquema de la base, versionado (se aplica solo al arrancar)
 notificaciones.py       correos de confirmación y de acceso al panel
 serve.py                arranque con Waitress (contenedor Windows)
 utils/statute_parser.py procesamiento del PDF del Estatuto
+utils/claves_comunes.*  contraseñas comunes que el panel rechaza
 templates/, static/     vistas, estilos y JavaScript
 data/                   Estatuto incluido (PDF y estructura)
 plantillas/             ejemplo de base de asociados
 deploy/                 scripts de despliegue, respaldo y runners
 tests/, tests_pg/       pruebas automáticas (SQLite y PostgreSQL)
+tests_e2e/              recorridos en el navegador con revisión de accesibilidad
 Dockerfile*, docker-compose*.yml   imágenes Linux/Windows y Compose de QA
+```
+
+### Cambios en la base de datos
+
+El esquema se define en `migraciones.py`: cada cambio es una función numerada que se agrega al
+final de `MIGRACIONES`. Al arrancar, la aplicación aplica las pendientes una sola vez, en una
+transacción y con bloqueo (tabla `schema_migrations`); si una falla, la base queda como estaba y la
+aplicación no arranca. Reglas:
+
+- Nunca modifique una migración ya publicada: agregue otra.
+- Cada migración debe funcionar con la versión anterior de la aplicación, para poder revertir la
+  imagen sin tocar la base (agregar columnas o tablas, no renombrar ni borrar).
+- Pruébela en `tests/test_migraciones.py` y `tests_pg/test_migraciones_pg.py`.
+
+### Correos pendientes
+
+Cada proceso reintenta, cada 10 minutos (`NOTIFICACIONES_REINTENTO_MIN`), las confirmaciones que
+quedaron pendientes o con error (hasta 8 intentos). Para lanzarlo a mano:
+
+```powershell
+python -m flask --app app reintentar-notificaciones
+docker exec estatutos python -m flask --app app reintentar-notificaciones   # en producción
 ```
 
 ## 8. Seguridad y datos personales

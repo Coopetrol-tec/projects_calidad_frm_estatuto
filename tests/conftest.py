@@ -36,6 +36,7 @@ os.environ.update({
     "EMAIL_HOST_USER": "",
     "EMAIL_HOST_PASSWORD": "",
     "DEFAULT_FROM_EMAIL": "COOPETROL <no-responder@coopetrol.coop>",
+    "NOTIFICACIONES_REINTENTO_MIN": "0",
 })
 
 import app as appmod  # noqa: E402

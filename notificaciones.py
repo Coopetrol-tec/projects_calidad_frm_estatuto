@@ -247,6 +247,7 @@ def enviar(msg: EmailMessage) -> None:
             "EMAIL_HOST_USER y EMAIL_HOST_PASSWORD requieren EMAIL_USE_TLS=true o EMAIL_USE_SSL=true"
         )
     contexto = ssl.create_default_context()
+    servidor: smtplib.SMTP
     if cfg["use_ssl"]:
         servidor = smtplib.SMTP_SSL(cfg["host"], cfg["port"], timeout=SMTP_TIMEOUT, context=contexto)
     else:

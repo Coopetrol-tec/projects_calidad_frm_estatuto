@@ -8,12 +8,15 @@ import math
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import tempfile
+import threading
 import time
 from collections import defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 import click
@@ -36,7 +39,9 @@ from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
+import migraciones
 import notificaciones
+from utils import claves_comunes
 from utils.statute_parser import PARSER_VERSION, process_statute_pdf
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -45,6 +50,8 @@ INSTANCE_DIR = BASE_DIR / "instance"
 PAGE_IMAGES_DIR = BASE_DIR / "static" / "generated" / "pages"
 STATUTE_PDF = DATA_DIR / "estatuto.pdf"
 STATUTE_STRUCTURE = DATA_DIR / "estatuto_structure.json"
+# Copia de cada versión cargada del Estatuto (nombre = SHA-256 del PDF), para la trazabilidad.
+STATUTE_VERSIONS_DIR = DATA_DIR / "versiones"
 SQLITE_PATH = Path(os.getenv("SQLITE_PATH") or INSTANCE_DIR / "app.db")  # configurable para pruebas
 
 for directory in (DATA_DIR, INSTANCE_DIR, PAGE_IMAGES_DIR):
@@ -151,7 +158,8 @@ audit_log.info("Iniciando aplicación versión=%s", APP_VERSION)
 
 # Detrás de un proxy inverso (nginx/IIS) se respetan X-Forwarded-For/Proto/Host/Port.
 if _env_flag("BEHIND_PROXY", False):
-    app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1, x_port=1)
+    app.wsgi_app = ProxyFix(app.wsgi_app,  # type: ignore[method-assign]
+                            x_for=1, x_proto=1, x_host=1, x_port=1)
 
 
 app.permanent_session_lifetime = timedelta(minutes=30)
@@ -178,6 +186,7 @@ def _connect_database():
 
     conn = sqlite3.connect(SQLITE_PATH)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 
@@ -228,77 +237,13 @@ def _direct_execute(conn, sql: str, params=()):
 
 
 def init_db():
+    """Aplica las migraciones pendientes (ver migraciones.py) y los valores iniciales de la
+    configuración. Se ejecuta al importar la aplicación, antes de atender peticiones."""
+    aplicadas = migraciones.aplicar(_connect_database, USE_POSTGRES)
+    if aplicadas:
+        audit_log.info("Esquema de la base actualizado: migraciones %s", aplicadas)
     conn = _connect_database()
-    if USE_POSTGRES:
-        statements = [
-            """
-            CREATE TABLE IF NOT EXISTS associates (
-                cedula TEXT PRIMARY KEY,
-                created_at TEXT NOT NULL
-            )
-            """,
-            """
-            CREATE TABLE IF NOT EXISTS proposals (
-                id BIGSERIAL PRIMARY KEY,
-                cedula TEXT NOT NULL,
-                nombre TEXT NOT NULL,
-                capitulo TEXT,
-                articulo TEXT,
-                paragrafo TEXT,
-                numeral TEXT,
-                literal TEXT,
-                pagina INTEGER,
-                referencia_texto TEXT,
-                tipo_cambio TEXT NOT NULL,
-                propuesta TEXT NOT NULL,
-                consentimiento_at TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            )
-            """,
-            """
-            CREATE TABLE IF NOT EXISTS settings (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            )
-            """,
-        ]
-    else:
-        statements = [
-            """
-            CREATE TABLE IF NOT EXISTS associates (
-                cedula TEXT PRIMARY KEY,
-                created_at TEXT NOT NULL
-            )
-            """,
-            """
-            CREATE TABLE IF NOT EXISTS proposals (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                cedula TEXT NOT NULL,
-                nombre TEXT NOT NULL,
-                capitulo TEXT,
-                articulo TEXT,
-                paragrafo TEXT,
-                numeral TEXT,
-                literal TEXT,
-                pagina INTEGER,
-                referencia_texto TEXT,
-                tipo_cambio TEXT NOT NULL,
-                propuesta TEXT NOT NULL,
-                consentimiento_at TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            )
-            """,
-            """
-            CREATE TABLE IF NOT EXISTS settings (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            )
-            """,
-        ]
-
     try:
-        for statement in statements:
-            _direct_execute(conn, statement)
         for key, value in DEFAULT_SETTINGS.items():
             _direct_execute(
                 conn,
@@ -461,13 +406,25 @@ def save_setting(key: str, value: str):
     )
 
 
+# La estructura (cientos de KB) se lee una vez por cambio del archivo, no en cada petición.
+# Quien la usa no la modifica: es compartida por todas las peticiones del proceso.
+_estructura_en_memoria: dict[str, Any] = {"clave": None, "valor": None}
+
+
 def load_structure():
-    if not STATUTE_STRUCTURE.exists():
-        return {"pages": [], "items": [], "article_count": 0}
     try:
-        return json.loads(STATUTE_STRUCTURE.read_text(encoding="utf-8"))
+        estado = STATUTE_STRUCTURE.stat()
+    except OSError:
+        return {"pages": [], "items": [], "article_count": 0}
+    clave = (str(STATUTE_STRUCTURE), estado.st_mtime_ns, estado.st_size)
+    if _estructura_en_memoria["clave"] == clave:
+        return _estructura_en_memoria["valor"]
+    try:
+        valor = json.loads(STATUTE_STRUCTURE.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return {"pages": [], "items": [], "article_count": 0}
+    _estructura_en_memoria.update(clave=clave, valor=valor)
+    return valor
 
 
 def ensure_statute_processed():
@@ -493,11 +450,11 @@ def map_statute_references(old_items, new_items) -> dict:
     """Relaciona cada referencia de la estructura anterior con la del ítem que ocupa su misma
     posición (página e inicio de la zona) en la nueva. Devuelve {clave anterior: valores nuevos}
     solo para las que cambian. Una clave anterior con más de un destino es ambigua y se omite."""
-    nuevos_por_pagina = {}
+    nuevos_por_pagina: dict[int, list[dict]] = {}
     for item in new_items:
         if not item.get("continuation") and item.get("region"):
             nuevos_por_pagina.setdefault(item["page"], []).append(item)
-    destinos = {}
+    destinos: dict[tuple, set[tuple]] = {}
     for old in old_items:
         candidatos = nuevos_por_pagina.get(old.get("page"))
         if old.get("continuation") or not old.get("region") or not candidatos:
@@ -510,7 +467,7 @@ def map_statute_references(old_items, new_items) -> dict:
     for clave, opciones in destinos.items():
         if len(opciones) == 1:
             valores = next(iter(opciones))
-            if _ref_key(dict(zip(REF_FIELDS, valores))) != clave:
+            if _ref_key(dict(zip(REF_FIELDS, valores, strict=True))) != clave:
                 mapping[clave] = valores
     return mapping
 
@@ -533,7 +490,7 @@ def migrate_statute_references(mapping, conn=None) -> dict:
                 if nuevos:
                     _direct_execute(
                         conn,
-                        f"UPDATE {tabla} SET capitulo = ?, articulo = ?, paragrafo = ?, numeral = ?, literal = ? WHERE id = ?",  # nosec B608
+                        f"UPDATE {tabla} SET capitulo = ?, articulo = ?, paragrafo = ?, numeral = ?, literal = ? WHERE id = ?",  # nosec B608  # noqa: E501
                         (*nuevos, fila["id"]),
                     )
                     totales[tabla] += 1
@@ -568,8 +525,119 @@ def upgrade_statute_structure(anterior, structure_path=None, conn=None):
     return mapping, totales
 
 
+# -----------------------------------------------------------------------------
+# Versiones del Estatuto: cada PDF queda registrado con su huella y cada propuesta guarda la
+# versión sobre la que se hizo (las propuestas no cambian al reemplazar el Estatuto).
+# -----------------------------------------------------------------------------
+ORIGENES_VERSION = {
+    "carga": "Cargada en el panel",
+    "migracion": "Vigente al activar el control de versiones",
+    "servidor": "Reemplazada directamente en el servidor",
+}
+
+
+def sha256_archivo(ruta) -> str:
+    huella = hashlib.sha256()
+    with open(ruta, "rb") as archivo:
+        for bloque in iter(lambda: archivo.read(1024 * 1024), b""):
+            huella.update(bloque)
+    return huella.hexdigest()
+
+
+def registrar_version_estatuto(conn, origen, articulos=0, zonas=0, nombre_archivo="", usuario_id=None,
+                               asignar_anteriores=False, sha=None) -> int:
+    """Registra el PDF vigente como versión (o reactiva la misma si ya existía), guarda su copia
+    en data/versiones y la deja como única vigente. Quien llama confirma la transacción."""
+    sha = sha or sha256_archivo(STATUTE_PDF)
+    STATUTE_VERSIONS_DIR.mkdir(parents=True, exist_ok=True)
+    copia = STATUTE_VERSIONS_DIR / f"{sha}.pdf"
+    if not copia.exists():
+        shutil.copyfile(STATUTE_PDF, copia)
+    fila = _direct_execute(conn, "SELECT id FROM statute_versions WHERE sha256 = ?", (sha,)).fetchone()
+    if fila:
+        version_id = int(fila["id"])
+        if articulos or zonas:
+            _direct_execute(
+                conn, "UPDATE statute_versions SET articulos = ?, zonas = ? WHERE id = ?",
+                (int(articulos), int(zonas), version_id),
+            )
+    else:
+        sql = (
+            "INSERT INTO statute_versions (sha256, nombre_archivo, articulos, zonas, cargado_at, cargado_por, origen) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)"
+        )
+        params = (sha, (nombre_archivo or "")[:200], int(articulos), int(zonas), _ahora(), usuario_id, origen)
+        if USE_POSTGRES:
+            version_id = int(_direct_execute(conn, sql + " RETURNING id", params).fetchone()["id"])
+        else:
+            version_id = int(_direct_execute(conn, sql, params).lastrowid)
+    _direct_execute(conn, "UPDATE statute_versions SET vigente = 0 WHERE vigente = 1 AND id <> ?", (version_id,))
+    _direct_execute(conn, "UPDATE statute_versions SET vigente = 1 WHERE id = ?", (version_id,))
+    if asignar_anteriores:
+        _direct_execute(
+            conn, "UPDATE proposals SET statute_version_id = ? WHERE statute_version_id IS NULL", (version_id,)
+        )
+    return version_id
+
+
+def sincronizar_version_estatuto():
+    """Al arrancar. La primera vez registra el Estatuto vigente y le asigna las propuestas ya
+    registradas; si el PDF se cambió fuera del panel, lo registra como una versión nueva."""
+    if not STATUTE_PDF.exists():
+        return None
+    conn = _connect_database()
+    try:
+        total = int(_direct_execute(conn, "SELECT COUNT(*) AS total FROM statute_versions").fetchone()["total"])
+        vigente = _direct_execute(conn, "SELECT sha256 FROM statute_versions WHERE vigente = 1").fetchone()
+        sha = sha256_archivo(STATUTE_PDF)
+        if vigente and vigente["sha256"] == sha:
+            return None
+        estructura = load_structure()
+        version_id = registrar_version_estatuto(
+            conn, "servidor" if total else "migracion",
+            articulos=estructura.get("article_count", 0), zonas=len(estructura.get("items", [])),
+            nombre_archivo=STATUTE_PDF.name, asignar_anteriores=not total, sha=sha,
+        )
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    audit_log.info("Versión del Estatuto registrada al iniciar id=%s origen=%s", version_id,
+                   "servidor" if total else "migracion")
+    return version_id
+
+
+def version_vigente_id():
+    fila = fetchone("SELECT id FROM statute_versions WHERE vigente = 1")
+    return int(fila["id"]) if fila else None
+
+
 def _ahora() -> str:
-    return datetime.now().isoformat(timespec="seconds")
+    """Fecha y hora actuales en ISO 8601 con la zona del servidor (2026-12-24T10:30:00-05:00)."""
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _fecha(texto):
+    """Fecha guardada → datetime con zona. Las fechas sin zona (anteriores a la migración 3 o de
+    admin_audit) se interpretan como hora local del servidor."""
+    if not texto:
+        return None
+    valor = texto if isinstance(texto, datetime) else datetime.fromisoformat(str(texto))
+    return valor if valor.tzinfo else valor.astimezone()
+
+
+@app.template_filter("fecha")
+def fecha_legible(texto, segundos=False) -> str:
+    """Fecha para mostrar en pantalla o en Excel, en hora local: 2026-12-24 10:30."""
+    try:
+        valor = _fecha(texto)
+    except ValueError:
+        return str(texto)
+    if valor is None:
+        return ""
+    return valor.astimezone().strftime("%Y-%m-%d %H:%M:%S" if segundos else "%Y-%m-%d %H:%M")
 
 
 def _huella_sesion(password_hash: str) -> str:
@@ -731,6 +799,11 @@ def validar_clave(clave: str, confirmacion: str, correo: str = "") -> list:
         errores.append("La contraseña debe combinar letras y números.")
     if correo and clave.strip().lower() in {correo.lower(), correo.split("@", 1)[0].lower()}:
         errores.append("La contraseña no puede ser su correo.")
+    elif claves_comunes.es_comun(clave, correo):
+        errores.append(
+            "La contraseña es muy común o es una palabra conocida, un nombre o parte de su correo con "
+            "números o símbolos al inicio o al final. Use una frase de varias palabras."
+        )
     if clave != confirmacion:
         errores.append("Las dos contraseñas no coinciden.")
     return errores
@@ -747,7 +820,7 @@ def emitir_token_clave(user_id, motivo: str) -> str:
     de otra persona pidiendo uno nuevo con su correo. Al usar cualquiera, se anulan todos.
     """
     token = secrets.token_urlsafe(32)
-    ahora = datetime.now()
+    ahora = datetime.now().astimezone()
     execute(
         "INSERT INTO admin_password_tokens (user_id, token_hash, motivo, expires_at, created_at) "
         "VALUES (?, ?, ?, ?, ?)",
@@ -767,7 +840,7 @@ _CONSULTA_ENLACE = """
 
 
 def _token_si_vigente(row):
-    if not row or int(row["activo"]) != 1 or row["expires_at"] < _ahora():
+    if not row or int(row["activo"]) != 1 or _fecha(row["expires_at"]) < datetime.now().astimezone():
         return None
     return dict(row)
 
@@ -857,7 +930,7 @@ class AttemptLimiter:
         self.max_block = max(window_seconds, max_block_seconds)
 
     def _clave(self, key) -> str:
-        mensaje = f"{self.ambito}:{key}".encode("utf-8")
+        mensaje = f"{self.ambito}:{key}".encode()
         return hmac.new(app.config["SECRET_KEY"].encode("utf-8"), mensaje, hashlib.sha256).hexdigest()
 
     def remaining(self, key) -> int:
@@ -882,7 +955,8 @@ class AttemptLimiter:
             _direct_execute(
                 db,
                 """
-                INSERT INTO limites_intentos (ambito, clave, fallos, ventana_inicio, bloqueos, bloqueado_hasta, actualizado)
+                INSERT INTO limites_intentos
+                    (ambito, clave, fallos, ventana_inicio, bloqueos, bloqueado_hasta, actualizado)
                 VALUES (?, ?, 1, ?, 0, 0, ?)
                 ON CONFLICT (ambito, clave) DO UPDATE SET
                     fallos = CASE WHEN ? - limites_intentos.ventana_inicio > ? THEN 1
@@ -984,9 +1058,14 @@ def _associate_header_indexes(header):
     aliases = {
         "cedula": {"cedula", "cédula", "documento", "identificacion", "identificación", "numero_documento"},
         "nombre": {"nombre", "nombres", "nombre_completo", "nombres_apellidos", "nombres y apellidos"},
-        "fecha_expedicion": {"fecha_expedicion", "fecha expedicion", "fecha de expedicion", "fecha_expedición", "fecha de expedición"},
+        "fecha_expedicion": {
+            "fecha_expedicion", "fecha expedicion", "fecha de expedicion", "fecha_expedición", "fecha de expedición",
+        },
         # Opcional: si no viene, se conserva el correo ya cargado.
-        "correo": {"correo", "correo_electronico", "correo electronico", "correo electrónico", "correo_electrónico", "email", "e-mail", "mail"},
+        "correo": {
+            "correo", "correo_electronico", "correo electronico", "correo electrónico", "correo_electrónico",
+            "email", "e-mail", "mail",
+        },
     }
     result = {}
     for field, choices in aliases.items():
@@ -1003,6 +1082,14 @@ def _associate_header_indexes(header):
     return result
 
 
+def _fila_asociado(row, idx):
+    def valor(campo):
+        pos = idx.get(campo)
+        return row[pos] if pos is not None and pos < len(row) else None
+
+    return {campo: valor(campo) for campo in ("cedula", "nombre", "fecha_expedicion", "correo")}
+
+
 def _read_csv_associates(file_storage):
     raw = file_storage.read()
     text = raw.decode("utf-8-sig", errors="replace")
@@ -1017,18 +1104,7 @@ def _read_csv_associates(file_storage):
     except StopIteration:
         return []
     idx = _associate_header_indexes(header)
-    rows = []
-    for row in reader:
-        def value(field):
-            pos = idx.get(field)
-            return row[pos] if pos is not None and pos < len(row) else None
-        rows.append({
-            "cedula": value("cedula"),
-            "nombre": value("nombre"),
-            "fecha_expedicion": value("fecha_expedicion"),
-            "correo": value("correo"),
-        })
-    return rows
+    return [_fila_asociado(row, idx) for row in reader]
 
 
 def _read_excel_associates(file_storage):
@@ -1040,278 +1116,7 @@ def _read_excel_associates(file_storage):
     except StopIteration:
         return []
     idx = _associate_header_indexes(header)
-    rows = []
-    for row in iterator:
-        def value(field):
-            pos = idx.get(field)
-            return row[pos] if pos is not None and pos < len(row) else None
-        rows.append({
-            "cedula": value("cedula"),
-            "nombre": value("nombre"),
-            "fecha_expedicion": value("fecha_expedicion"),
-            "correo": value("correo"),
-        })
-    return rows
-
-
-
-# Campos agregados al formulario de propuestas (nombres fijos, no provienen del usuario).
-PROPOSAL_EXTRA_COLUMNS = ("justificacion", "modalidad_propuesta", "grupo_propuesta")
-
-
-def ensure_feature_schema():
-    """Extiende la base existente sin borrar información."""
-    conn = _connect_database()
-    try:
-        cur = conn.cursor()
-        if USE_POSTGRES:
-            cur.execute("ALTER TABLE associates ADD COLUMN IF NOT EXISTS nombre TEXT")
-            cur.execute("ALTER TABLE associates ADD COLUMN IF NOT EXISTS fecha_expedicion DATE")
-            cur.execute("ALTER TABLE associates ADD COLUMN IF NOT EXISTS correo TEXT")
-            for column in PROPOSAL_EXTRA_COLUMNS:
-                cur.execute(f"ALTER TABLE proposals ADD COLUMN IF NOT EXISTS {column} TEXT")
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS notifications (
-                    id BIGSERIAL PRIMARY KEY,
-                    cedula TEXT NOT NULL,
-                    destino TEXT,
-                    proposal_ids TEXT NOT NULL,
-                    estado TEXT NOT NULL,
-                    intentos INTEGER NOT NULL DEFAULT 0,
-                    error TEXT,
-                    created_at TEXT NOT NULL,
-                    sent_at TEXT
-                )
-                """
-            )
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS statute_restrictions (
-                    id BIGSERIAL PRIMARY KEY,
-                    capitulo TEXT,
-                    articulo TEXT,
-                    paragrafo TEXT,
-                    numeral TEXT,
-                    literal TEXT,
-                    mensaje TEXT NOT NULL,
-                    active INTEGER NOT NULL DEFAULT 1
-                )
-                """
-            )
-        else:
-            existing = {row[1] for row in cur.execute("PRAGMA table_info(associates)").fetchall()}
-            if "nombre" not in existing:
-                cur.execute("ALTER TABLE associates ADD COLUMN nombre TEXT")
-            if "fecha_expedicion" not in existing:
-                cur.execute("ALTER TABLE associates ADD COLUMN fecha_expedicion TEXT")
-            if "correo" not in existing:
-                cur.execute("ALTER TABLE associates ADD COLUMN correo TEXT")
-            proposal_columns = {row[1] for row in cur.execute("PRAGMA table_info(proposals)").fetchall()}
-            for column in PROPOSAL_EXTRA_COLUMNS:
-                if column not in proposal_columns:
-                    cur.execute(f"ALTER TABLE proposals ADD COLUMN {column} TEXT")
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS notifications (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    cedula TEXT NOT NULL,
-                    destino TEXT,
-                    proposal_ids TEXT NOT NULL,
-                    estado TEXT NOT NULL,
-                    intentos INTEGER NOT NULL DEFAULT 0,
-                    error TEXT,
-                    created_at TEXT NOT NULL,
-                    sent_at TEXT
-                )
-                """
-            )
-            cur.execute(
-                """
-                CREATE TABLE IF NOT EXISTS statute_restrictions (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    capitulo TEXT,
-                    articulo TEXT,
-                    paragrafo TEXT,
-                    numeral TEXT,
-                    literal TEXT,
-                    mensaje TEXT NOT NULL,
-                    active INTEGER NOT NULL DEFAULT 1
-                )
-                """
-            )
-
-        # Regla inicial solicitada: se crea solo la primera vez.
-        # Después de eso el administrador tiene control total: si la desactiva,
-        # no se vuelve a crear al reiniciar la aplicación.
-        cur.execute("SELECT COUNT(*) AS total FROM statute_restrictions")
-        count_row = cur.fetchone()
-        total_rules = int(count_row["total"] if hasattr(count_row, "keys") else count_row[0])
-        if total_rules == 0:
-            cur.execute(
-                _sql(
-                    "INSERT INTO statute_restrictions "
-                    "(capitulo, articulo, paragrafo, numeral, literal, mensaje, active) "
-                    "VALUES (?, ?, ?, ?, ?, ?, 1)"
-                ),
-                (None, "1", None, None, None, "Este texto no está habilitado para cambios."),
-            )
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
-
-
-# Estado de la propuesta: lo decide el Administrador o la Comisión desde el detalle.
-PROPOSAL_STATE_COLUMNS = ("estado_observacion", "estado_usuario", "estado_at")
-
-
-def ensure_admin_schema():
-    """Usuarios del panel, enlaces de acceso, decisiones sobre las propuestas, límites de
-    intentos y sesiones de asociados."""
-    id_col = "BIGSERIAL PRIMARY KEY" if USE_POSTGRES else "INTEGER PRIMARY KEY AUTOINCREMENT"
-    ref_col = "BIGINT" if USE_POSTGRES else "INTEGER"
-    real_col = "DOUBLE PRECISION" if USE_POSTGRES else "REAL"
-    statements = [
-        f"""
-        CREATE TABLE IF NOT EXISTS admin_users (
-            id {id_col},
-            nombre TEXT NOT NULL,
-            correo TEXT NOT NULL UNIQUE,
-            rol TEXT NOT NULL,
-            activo INTEGER NOT NULL DEFAULT 1,
-            password_hash TEXT,
-            created_at TEXT NOT NULL,
-            updated_at TEXT,
-            last_login_at TEXT
-        )
-        """,
-        # Solo se guarda el SHA-256 del token: quien lea la base no puede usar los enlaces.
-        f"""
-        CREATE TABLE IF NOT EXISTS admin_password_tokens (
-            id {id_col},
-            user_id {ref_col} NOT NULL,
-            token_hash TEXT NOT NULL UNIQUE,
-            motivo TEXT NOT NULL,
-            expires_at TEXT NOT NULL,
-            used_at TEXT,
-            created_at TEXT NOT NULL
-        )
-        """,
-        f"""
-        CREATE TABLE IF NOT EXISTS proposal_decisions (
-            id {id_col},
-            proposal_id {ref_col} NOT NULL,
-            estado TEXT NOT NULL,
-            observacion TEXT NOT NULL,
-            unifica_con TEXT,
-            usuario_id {ref_col},
-            usuario_nombre TEXT NOT NULL,
-            created_at TEXT NOT NULL
-        )
-        """,
-        "CREATE INDEX IF NOT EXISTS idx_proposal_decisions_proposal ON proposal_decisions (proposal_id)",
-        # Unificación vigente: proposal_id se unifica con destino_id.
-        f"""
-        CREATE TABLE IF NOT EXISTS proposal_unions (
-            proposal_id {ref_col} NOT NULL,
-            destino_id {ref_col} NOT NULL,
-            PRIMARY KEY (proposal_id, destino_id)
-        )
-        """,
-        "CREATE INDEX IF NOT EXISTS idx_proposal_unions_destino ON proposal_unions (destino_id)",
-        # Límites de intentos compartidos por todos los workers (clave = HMAC, sin datos legibles).
-        f"""
-        CREATE TABLE IF NOT EXISTS limites_intentos (
-            ambito TEXT NOT NULL,
-            clave TEXT NOT NULL,
-            fallos INTEGER NOT NULL DEFAULT 0,
-            ventana_inicio {real_col} NOT NULL,
-            bloqueos INTEGER NOT NULL DEFAULT 0,
-            bloqueado_hasta {real_col} NOT NULL DEFAULT 0,
-            actualizado {real_col} NOT NULL,
-            PRIMARY KEY (ambito, clave)
-        )
-        """,
-        # Sesiones de asociados: solo el SHA-256 del identificador que lleva la cookie.
-        f"""
-        CREATE TABLE IF NOT EXISTS member_sessions (
-            sid_hash TEXT PRIMARY KEY,
-            cedula TEXT NOT NULL,
-            consent_at TEXT NOT NULL,
-            proposal_ids TEXT NOT NULL DEFAULT '',
-            creada {real_col} NOT NULL,
-            ultimo_uso {real_col} NOT NULL
-        )
-        """,
-        "CREATE INDEX IF NOT EXISTS idx_member_sessions_uso ON member_sessions (ultimo_uso)",
-        # Pista de auditoría del panel: quién hizo qué y cuándo. Solo inserción (disparadores abajo).
-        f"""
-        CREATE TABLE IF NOT EXISTS admin_audit (
-            id {id_col},
-            created_at TEXT NOT NULL,
-            usuario_id {ref_col},
-            accion TEXT NOT NULL,
-            detalle TEXT NOT NULL DEFAULT '',
-            ip TEXT NOT NULL DEFAULT ''
-        )
-        """,
-        "CREATE INDEX IF NOT EXISTS idx_admin_audit_fecha ON admin_audit (created_at)",
-    ]
-    if USE_POSTGRES:
-        statements += [
-            """
-            CREATE OR REPLACE FUNCTION admin_audit_solo_insercion() RETURNS trigger
-            LANGUAGE plpgsql AS $$
-            BEGIN
-                RAISE EXCEPTION 'admin_audit es de solo inserción';
-            END
-            $$
-            """,
-            """
-            CREATE OR REPLACE TRIGGER admin_audit_sin_cambios BEFORE UPDATE OR DELETE ON admin_audit
-            FOR EACH ROW EXECUTE FUNCTION admin_audit_solo_insercion()
-            """,
-            """
-            CREATE OR REPLACE TRIGGER admin_audit_sin_vaciar BEFORE TRUNCATE ON admin_audit
-            FOR EACH STATEMENT EXECUTE FUNCTION admin_audit_solo_insercion()
-            """,
-        ]
-    else:
-        statements += [
-            """
-            CREATE TRIGGER IF NOT EXISTS admin_audit_sin_actualizar BEFORE UPDATE ON admin_audit
-            BEGIN SELECT RAISE(ABORT, 'admin_audit es de solo inserción'); END
-            """,
-            """
-            CREATE TRIGGER IF NOT EXISTS admin_audit_sin_borrar BEFORE DELETE ON admin_audit
-            BEGIN SELECT RAISE(ABORT, 'admin_audit es de solo inserción'); END
-            """,
-        ]
-    conn = _connect_database()
-    try:
-        cur = conn.cursor()
-        for statement in statements:
-            cur.execute(statement)
-        if USE_POSTGRES:
-            cur.execute("ALTER TABLE proposals ADD COLUMN IF NOT EXISTS estado TEXT NOT NULL DEFAULT 'pendiente'")
-            for column in PROPOSAL_STATE_COLUMNS:
-                cur.execute(f"ALTER TABLE proposals ADD COLUMN IF NOT EXISTS {column} TEXT")
-        else:
-            existing = {row[1] for row in cur.execute("PRAGMA table_info(proposals)").fetchall()}
-            if "estado" not in existing:
-                cur.execute("ALTER TABLE proposals ADD COLUMN estado TEXT NOT NULL DEFAULT 'pendiente'")
-            for column in PROPOSAL_STATE_COLUMNS:
-                if column not in existing:
-                    cur.execute(f"ALTER TABLE proposals ADD COLUMN {column} TEXT")
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
-    finally:
-        conn.close()
+    return [_fila_asociado(row, idx) for row in iterator]
 
 
 ROL_ADMIN = "admin"
@@ -1326,7 +1131,7 @@ def parse_admin_iniciales(texto):
     Los nombres y correos de los administradores no van en el código (el repositorio es
     público): se definen en el .env de cada servidor.
     """
-    resultado = []
+    resultado: list[tuple[str, str]] = []
     for posicion, parte in enumerate(re.split(r"[;\n]", texto or ""), start=1):
         parte = parte.strip()
         if not parte:
@@ -1353,7 +1158,7 @@ def seed_admin_users(entradas, conn=None):
     conn = conn or _connect_database()
     creados = 0
     try:
-        ahora = datetime.now().isoformat(timespec="seconds")
+        ahora = _ahora()
         for nombre, correo in entradas:
             cur = _direct_execute(
                 conn,
@@ -1362,7 +1167,9 @@ def seed_admin_users(entradas, conn=None):
                 (nombre, correo, ROL_ADMIN, ahora),
             )
             creados += max(cur.rowcount, 0)
-        cur = _direct_execute(conn, "SELECT COUNT(*) AS total FROM admin_users WHERE activo = 1 AND rol = ?", (ROL_ADMIN,))
+        cur = _direct_execute(
+            conn, "SELECT COUNT(*) AS total FROM admin_users WHERE activo = 1 AND rol = ?", (ROL_ADMIN,)
+        )
         fila = cur.fetchone()
         activos = int(fila["total"] if hasattr(fila, "keys") else fila[0])
         conn.commit()
@@ -1436,8 +1243,6 @@ def resolve_statute_reference(structure, reference, pagina=""):
     return matches[0]
 
 
-ensure_feature_schema()
-ensure_admin_schema()
 seed_admin_users(parse_admin_iniciales(os.getenv("ADMIN_INICIALES")))
 
 try:
@@ -1445,6 +1250,10 @@ try:
 except Exception:
     # La aplicación debe arrancar igual; el Administrador puede volver a cargar el Estatuto.
     audit_log.exception("No fue posible procesar el Estatuto al iniciar")
+try:
+    sincronizar_version_estatuto()
+except Exception:
+    audit_log.exception("No fue posible registrar la versión del Estatuto al iniciar")
 
 
 # -----------------------------------------------------------------------------
@@ -1516,6 +1325,12 @@ GRUPOS_PROPUESTA = ("Consejo de Administración", "Agencia", "Administración")
 MAX_PROPUESTA = 10000
 # Propuestas por cédula en un mismo día: acota el abuso sin afectar el uso normal.
 MAX_PROPUESTAS_DIA = 30
+INSERTAR_PROPUESTA = (
+    "INSERT INTO proposals (cedula, nombre, capitulo, articulo, paragrafo, numeral, literal, pagina, "
+    "referencia_texto, tipo_cambio, propuesta, consentimiento_at, created_at, justificacion, "
+    "modalidad_propuesta, grupo_propuesta, statute_version_id) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+)
 # Tope de cada campo de la referencia (capítulo, artículo, ...): solo descarta valores manipulados.
 # Los títulos de capítulo incluyen el nombre completo: el del Capítulo VIII mide 69 caracteres.
 MAX_CAMPO_REFERENCIA = 200
@@ -1556,7 +1371,7 @@ def proposal():
         referencia_texto = (request.form.get("referencia_texto") or "").strip()
         justificacion = (request.form.get("justificacion") or "").strip()
         modalidad_propuesta = (request.form.get("modalidad_propuesta") or "").strip()
-        grupo_propuesta = (request.form.get("grupo_propuesta") or "").strip()
+        grupo_propuesta: str | None = (request.form.get("grupo_propuesta") or "").strip()
 
         errors = []
         reference = {"capitulo": capitulo, "articulo": articulo, "paragrafo": paragrafo,
@@ -1615,36 +1430,23 @@ def proposal():
             for message in errors:
                 flash(message, "error")
         else:
-            created_at = datetime.now().isoformat(timespec="seconds")
+            created_at = _ahora()
             consentimiento_at = miembro["consent_at"] or created_at
             pagina = int(pagina_raw) if pagina_raw.isdigit() else None
+            version_id = version_vigente_id()
 
+            valores = (
+                cedula, nombre, capitulo, articulo, paragrafo, numeral, literal,
+                pagina, referencia_texto, tipo_cambio, propuesta_texto,
+                consentimiento_at, created_at, justificacion, modalidad_propuesta, grupo_propuesta,
+                version_id,
+            )
             if USE_POSTGRES:
-                cur = execute(
-                    '\n                    INSERT INTO proposals (cedula, nombre, capitulo, articulo, paragrafo, numeral, literal, pagina, referencia_texto, tipo_cambio, propuesta, consentimiento_at, created_at, justificacion, modalidad_propuesta, grupo_propuesta) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n                    RETURNING id\n                    ',
-                    (
-                        cedula, nombre, capitulo, articulo, paragrafo, numeral, literal,
-                        pagina, referencia_texto, tipo_cambio, propuesta_texto,
-                        consentimiento_at, created_at,
-                        justificacion,
-                        modalidad_propuesta,
-                        grupo_propuesta),
-                    commit=False,
-                )
+                cur = execute(INSERTAR_PROPUESTA + " RETURNING id", valores, commit=False)
                 proposal_id = cur.fetchone()["id"]
                 get_db().commit()
             else:
-                cur = execute(
-                    '\n                    INSERT INTO proposals (cedula, nombre, capitulo, articulo, paragrafo, numeral, literal, pagina, referencia_texto, tipo_cambio, propuesta, consentimiento_at, created_at, justificacion, modalidad_propuesta, grupo_propuesta) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)\n                    ',
-                    (
-                        cedula, nombre, capitulo, articulo, paragrafo, numeral, literal,
-                        pagina, referencia_texto, tipo_cambio, propuesta_texto,
-                        consentimiento_at, created_at,
-                        justificacion,
-                        modalidad_propuesta,
-                        grupo_propuesta),
-                )
-                proposal_id = cur.lastrowid
+                proposal_id = execute(INSERTAR_PROPUESTA, valores).lastrowid
 
             registrar_propuesta_en_sesion(miembro, proposal_id)
 
@@ -1714,7 +1516,7 @@ def _record_notification_result(notification_id):
                 "UPDATE notifications SET estado = ?, intentos = ?, error = ?, sent_at = ? WHERE id = ?",
                 (
                     estado, intentos, error or None,
-                    datetime.now().isoformat(timespec="seconds") if estado == "enviado" else None,
+                    _ahora() if estado == "enviado" else None,
                     notification_id,
                 ),
             )
@@ -1751,7 +1553,7 @@ def notify_registration_finished(cedula, proposal_ids):
         nombre = ((associate["nombre"] if associate else "") or "").strip()
         destino = notificaciones.normalizar_correo(associate["correo"] if associate else "")
         ids_text = ",".join(str(p["id"]) for p in proposals)
-        now = datetime.now().isoformat(timespec="seconds")
+        now = _ahora()
 
         # Doble clic o reenvío del formulario: la cookie de sesión aún trae los mismos IDs.
         if fetchone(
@@ -1792,6 +1594,129 @@ def notify_registration_finished(cedula, proposal_ids):
     except Exception:
         audit_log.exception("Error preparando la notificación de finalización de registro")
         return ""
+
+
+# Reintento de confirmaciones: las que quedaron 'pendiente' porque la aplicación se reinició durante
+# el envío en segundo plano, las interrumpidas ('enviando') y las que fallaron ('error'), hasta un
+# máximo de intentos. Cada una se reserva con un UPDATE condicional antes de enviarla: aunque varios
+# procesos revisen a la vez, ningún correo sale dos veces.
+NOTIFICACION_ESPERA_PENDIENTE = timedelta(minutes=15)
+NOTIFICACION_ESPERA_ERROR = timedelta(minutes=30)
+NOTIFICACION_MAX_INTENTOS = 8
+
+
+def _notificacion_vencida(fila, ahora) -> bool:
+    estado = fila["estado"]
+    referencia = _fecha(fila["ultimo_intento_at"] or fila["created_at"])
+    if estado in ("pendiente", "enviando"):
+        return referencia + NOTIFICACION_ESPERA_PENDIENTE <= ahora
+    return int(fila["intentos"]) < NOTIFICACION_MAX_INTENTOS and referencia + NOTIFICACION_ESPERA_ERROR <= ahora
+
+
+def reintentar_notificaciones() -> dict:
+    """Envía las confirmaciones pendientes o fallidas que ya cumplieron su espera. Devuelve el
+    resumen {'enviadas': n, 'fallidas': n}."""
+    resumen = {"enviadas": 0, "fallidas": 0}
+    if not notificaciones.correo_configurado():
+        return resumen
+    conn = _connect_database()
+    try:
+        ahora = datetime.now().astimezone()
+        candidatas = [
+            dict(f) for f in _direct_execute(
+                conn,
+                "SELECT id, cedula, destino, proposal_ids, estado, intentos, created_at, ultimo_intento_at "
+                "FROM notifications WHERE estado IN ('pendiente', 'enviando', 'error') ORDER BY id",
+            ).fetchall()
+        ]
+        conn.commit()
+        for fila in candidatas:
+            if not fila["destino"] or not _notificacion_vencida(fila, ahora):
+                continue
+            reservada = _direct_execute(
+                conn,
+                "UPDATE notifications SET estado = 'enviando', ultimo_intento_at = ? "
+                "WHERE id = ? AND estado = ? AND intentos = ?",
+                (_ahora(), fila["id"], fila["estado"], fila["intentos"]),
+            ).rowcount
+            conn.commit()
+            if reservada != 1:
+                continue  # otro proceso la tomó
+            intentos = int(fila["intentos"]) + 1
+            try:
+                ids = [int(i) for i in fila["proposal_ids"].split(",") if i.strip().isdigit()]
+                marcas = ", ".join("?" for _ in ids)
+                propuestas = [dict(p) for p in _direct_execute(
+                    conn,
+                    "SELECT id, capitulo, articulo, paragrafo, numeral, literal, tipo_cambio, created_at "  # nosec B608
+                    f"FROM proposals WHERE cedula = ? AND id IN ({marcas}) ORDER BY id",
+                    (fila["cedula"], *ids),
+                ).fetchall()] if ids else []
+                if not propuestas:
+                    raise ValueError("las propuestas de la notificación ya no existen")
+                asociado = _direct_execute(
+                    conn, "SELECT nombre FROM associates WHERE cedula = ?", (fila["cedula"],)
+                ).fetchone()
+                nombre = ((asociado["nombre"] if asociado else "") or "").strip()
+                mensaje = notificaciones.construir_mensaje(fila["destino"], nombre, propuestas, app.config["APP_NAME"])
+                notificaciones.enviar(mensaje)
+                _direct_execute(
+                    conn,
+                    "UPDATE notifications SET estado = 'enviado', intentos = ?, error = NULL, sent_at = ? WHERE id = ?",
+                    (intentos, _ahora(), fila["id"]),
+                )
+                resumen["enviadas"] += 1
+            except Exception as exc:  # noqa: BLE001 - se registra y se reintenta en otra ronda
+                _direct_execute(
+                    conn, "UPDATE notifications SET estado = 'error', intentos = ?, error = ? WHERE id = ?",
+                    (intentos, notificaciones.limpiar_error(exc), fila["id"]),
+                )
+                resumen["fallidas"] += 1
+            conn.commit()
+            audit_log.info("Reintento de notificación id=%s intento=%s", fila["id"], intentos)
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+    return resumen
+
+
+# El reintento corre en un hilo de cada proceso, que arranca con la primera petición (no al
+# importar: gunicorn --preload crea los procesos con fork después de importar).
+NOTIFICACIONES_REINTENTO_MIN = int(os.getenv("NOTIFICACIONES_REINTENTO_MIN") or 10)
+_hilo_reintentos = {"iniciado": False}
+_hilo_reintentos_lock = threading.Lock()
+
+
+def _ciclo_reintentos():
+    while True:
+        time.sleep(NOTIFICACIONES_REINTENTO_MIN * 60)
+        try:
+            resumen = reintentar_notificaciones()
+            if resumen["enviadas"] or resumen["fallidas"]:
+                audit_log.info(
+                    "Reintento de notificaciones enviadas=%s fallidas=%s", resumen["enviadas"], resumen["fallidas"]
+                )
+        except Exception:
+            audit_log.exception("Error en el reintento periódico de notificaciones")
+
+
+@app.before_request
+def iniciar_reintentos():
+    if NOTIFICACIONES_REINTENTO_MIN <= 0 or _hilo_reintentos["iniciado"]:
+        return
+    with _hilo_reintentos_lock:
+        if not _hilo_reintentos["iniciado"]:
+            _hilo_reintentos["iniciado"] = True
+            threading.Thread(target=_ciclo_reintentos, name="reintento-notificaciones", daemon=True).start()
+
+
+@app.cli.command("reintentar-notificaciones")
+def reintentar_notificaciones_cli():
+    """Envía ya las confirmaciones pendientes o fallidas que cumplieron su espera."""
+    resumen = reintentar_notificaciones()
+    click.echo(f"Enviadas: {resumen['enviadas']} · Fallidas: {resumen['fallidas']}")
 
 
 @app.route("/finalizar", methods=["POST"])
@@ -1894,7 +1819,9 @@ def admin_forgot():
         recuperacion_ip_limiter.register_failure(ip)
         if correo:
             recuperacion_correo_limiter.register_failure(correo)
-            row = fetchone("SELECT id, nombre, correo, activo, password_hash FROM admin_users WHERE correo = ?", (correo,))
+            row = fetchone(
+                "SELECT id, nombre, correo, activo, password_hash FROM admin_users WHERE correo = ?", (correo,)
+            )
             if row and int(row["activo"]) == 1:
                 motivo = "recuperacion" if row["password_hash"] else "activacion"
                 problema = enviar_enlace_clave(dict(row), motivo)
@@ -1974,7 +1901,10 @@ def admin_set_password():
                 raise
             # Quien tiene el enlace es dueño del correo: se levanta el bloqueo por intentos fallidos.
             admin_correo_limiter.reset(info["correo"])
-            audit_log.info("Contraseña definida con enlace usuario=%s motivo=%s ip=%s", info["user_id"], info["motivo"], client_ip())
+            audit_log.info(
+                "Contraseña definida con enlace usuario=%s motivo=%s ip=%s",
+                info["user_id"], info["motivo"], client_ip(),
+            )
             registrar_accion("clave_definida_con_enlace", f"motivo={info['motivo']}", usuario_id=info["user_id"])
             session.clear()
             flash("Contraseña guardada. Ya puede ingresar con su correo y la nueva contraseña.", "success")
@@ -2070,7 +2000,9 @@ def admin_create_user():
     audit_log.info("Usuario del panel creado usuario=%s rol=%s por=%s", nuevo["id"], rol, current_admin()["id"])
     registrar_accion("usuario_creado", f"usuario={nuevo['id']} rol={rol}")
     problema = enviar_enlace_clave(nuevo, "activacion")
-    _avisar_envio(problema, f"Usuario creado. Enviamos a {correo} el enlace para crear su contraseña (vence en 1 hora).")
+    _avisar_envio(
+        problema, f"Usuario creado. Enviamos a {correo} el enlace para crear su contraseña (vence en 1 hora)."
+    )
     return redirect(url_for("admin_users"))
 
 
@@ -2108,9 +2040,15 @@ def admin_user_active(user_id):
         flash("No puede desactivarse a sí mismo.", "error")
     else:
         ahora = _ahora()
-        execute("UPDATE admin_users SET activo = ?, updated_at = ? WHERE id = ?", (1 if activo else 0, ahora, user_id), commit=False)
+        execute(
+            "UPDATE admin_users SET activo = ?, updated_at = ? WHERE id = ?",
+            (1 if activo else 0, ahora, user_id), commit=False,
+        )
         if not activo:  # sus enlaces pendientes dejan de servir
-            execute("UPDATE admin_password_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL", (ahora, user_id), commit=False)
+            execute(
+                "UPDATE admin_password_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
+                (ahora, user_id), commit=False,
+            )
         get_db().commit()
         audit_log.info("Usuario %s usuario=%s por=%s", "activado" if activo else "desactivado", user_id, yo["id"])
         registrar_accion("usuario_activado" if activo else "usuario_desactivado", f"usuario={user_id}")
@@ -2160,17 +2098,24 @@ def admin_dashboard():
             "SELECT COUNT(*) AS total FROM (SELECT cedula FROM proposals GROUP BY cedula HAVING COUNT(*) > 1) t"
         )["total"]),
     }
-    recent = fetchall(
-        "SELECT id, cedula, nombre, articulo, paragrafo, tipo_cambio, estado, created_at FROM proposals ORDER BY id DESC LIMIT 10"
-    )
-    dashboard_proposals = fetchall(
-        "SELECT id, cedula, nombre, articulo, paragrafo, tipo_cambio, estado, created_at FROM proposals ORDER BY id DESC LIMIT 250"
-    )
+    columnas = "id, cedula, nombre, articulo, paragrafo, tipo_cambio, estado, created_at"
+    recent = fetchall(f"SELECT {columnas} FROM proposals ORDER BY id DESC LIMIT 10")  # nosec B608
+    dashboard_proposals = fetchall(f"SELECT {columnas} FROM proposals ORDER BY id DESC LIMIT 250")  # nosec B608
     structure = load_structure()
     restrictions = get_statute_restrictions()
+    versiones = fetchall(
+        """
+        SELECT v.id, v.cargado_at, v.origen, v.articulos, v.vigente, v.nombre_archivo, COUNT(p.id) AS propuestas
+        FROM statute_versions v LEFT JOIN proposals p ON p.statute_version_id = v.id
+        GROUP BY v.id, v.cargado_at, v.origen, v.articulos, v.vigente, v.nombre_archivo
+        ORDER BY v.id DESC
+        """
+    )
 
     return render_template(
         "admin_dashboard.html",
+        statute_versions=versiones,
+        origenes_version=ORIGENES_VERSION,
         stats=stats,
         recent=recent,
         dashboard_proposals=dashboard_proposals,
@@ -2320,7 +2265,7 @@ def admin_load_associates():
         flash("No fue posible leer el archivo. Verifique que sea un CSV o Excel válido.", "error")
         return redirect(url_for("admin_dashboard", section="asociados"))
 
-    created_at = datetime.now().isoformat(timespec="seconds")
+    created_at = _ahora()
     cleaned = {}
     ignored = 0
     with_email = 0
@@ -2402,6 +2347,17 @@ def admin_load_statute():
         flash("El documento debe ser un archivo PDF.", "error")
         return redirect(url_for("admin_dashboard", section="estatuto"))
 
+    # Con propuestas registradas, el reemplazo exige confirmación expresa: las propuestas no cambian
+    # y quedan asociadas a la versión sobre la que se hicieron.
+    propuestas_existentes = int(fetchone("SELECT COUNT(*) AS total FROM proposals")["total"])
+    if propuestas_existentes and request.form.get("confirmar_reemplazo") != "on":
+        flash(
+            f"Hay {propuestas_existentes} propuestas registradas sobre el Estatuto vigente. Para reemplazarlo, "
+            "marque la confirmación: las propuestas seguirán asociadas a la versión sobre la que se hicieron.",
+            "error",
+        )
+        return redirect(url_for("admin_dashboard", section="estatuto"))
+
     # Se valida en un archivo temporal: si no es un PDF real, el Estatuto vigente no se toca.
     fd, tmp_name = tempfile.mkstemp(suffix=".pdf", dir=DATA_DIR)
     os.close(fd)
@@ -2433,16 +2389,48 @@ def admin_load_statute():
 
     try:
         result = process_statute_pdf(str(STATUTE_PDF), str(STATUTE_STRUCTURE), str(PAGE_IMAGES_DIR))
-        audit_log.info("Estatuto reemplazado ip=%s articulos=%s", client_ip(), result.get("article_count", 0))
-        registrar_accion("estatuto_cargado", f"articulos={result.get('article_count', 0)}")
+        articulos, zonas = result.get("article_count", 0), len(result.get("items", []))
+        conn = get_db()
+        version_id = registrar_version_estatuto(
+            conn, "carga", articulos=articulos, zonas=zonas,
+            nombre_archivo=secure_filename(uploaded.filename), usuario_id=current_admin()["id"],
+        )
+        conn.commit()
+        audit_log.info("Estatuto reemplazado ip=%s version=%s articulos=%s", client_ip(), version_id, articulos)
+        registrar_accion(
+            "estatuto_cargado",
+            f"version={version_id} articulos={articulos} propuestas_existentes={propuestas_existentes}",
+        )
         flash(
-            f"Estatuto actualizado correctamente: {result.get('article_count', 0)} artículos y {len(result.get('items', []))} zonas seleccionables.",
+            f"Estatuto actualizado correctamente (versión {version_id}): {articulos} artículos "
+            f"y {zonas} zonas seleccionables.",
             "success",
         )
+        sin_referencia = [r for r in get_statute_restrictions() if not _structure_has_reference(result, r)]
+        if sin_referencia:
+            flash(
+                f"{len(sin_referencia)} textos no editables activos no se encuentran en el Estatuto nuevo. "
+                "Revíselos en «Textos no editables».",
+                "error",
+            )
     except Exception:
         audit_log.exception("Error procesando el PDF del Estatuto")
         flash("El PDF se guardó, pero no fue posible procesarlo. Revise el registro de la aplicación.", "error")
     return redirect(url_for("admin_dashboard", section="estatuto"))
+
+
+@app.route("/admin/estatuto/versiones/<int:version_id>.pdf")
+def admin_statute_version_pdf(version_id):
+    """PDF de una versión del Estatuto (la que citan las propuestas hechas sobre ella)."""
+    guard = admin_guard(ROL_ADMIN, ROL_COMISION)
+    if guard:
+        return guard
+    fila = fetchone("SELECT sha256 FROM statute_versions WHERE id = ?", (version_id,))
+    copia = STATUTE_VERSIONS_DIR / f"{fila['sha256']}.pdf" if fila else None
+    if not copia or not copia.exists():
+        return "Versión no encontrada.", 404
+    return send_file(copia, mimetype="application/pdf", conditional=True,
+                     download_name=f"estatuto_version_{version_id}.pdf")
 
 
 @app.route("/admin/configuracion", methods=["POST"])
@@ -2472,6 +2460,9 @@ def admin_settings():
     return redirect(url_for("admin_dashboard", section="configuracion"))
 
 
+PROPUESTAS_POR_PAGINA = 100
+
+
 @app.route("/admin/propuestas")
 def admin_proposals():
     guard = admin_guard(ROL_ADMIN, ROL_COMISION)
@@ -2482,7 +2473,8 @@ def admin_proposals():
     estado = request.args.get("estado") or ""
     if estado not in ESTADOS:
         estado = ""
-    condiciones, params = [], []
+    condiciones: list[str] = []
+    params: list[str | int] = []
     if q:
         term = f"%{q.lower()}%"
         busqueda = "LOWER(cedula) LIKE ? OR LOWER(nombre) LIKE ? OR LOWER(articulo) LIKE ? OR LOWER(propuesta) LIKE ?"
@@ -2497,16 +2489,24 @@ def admin_proposals():
         params.append(estado)
     # condiciones solo contiene textos fijos con marcadores "?"; los valores van en params.
     where = f"WHERE {' AND '.join(condiciones)}" if condiciones else ""
+    total = int(fetchone(f"SELECT COUNT(*) AS total FROM proposals {where}", tuple(params))["total"])  # nosec B608
+    paginas = max(1, math.ceil(total / PROPUESTAS_POR_PAGINA))
+    pagina = min(max(request.args.get("pagina", 1, type=int) or 1, 1), paginas)
     consulta = (
         "SELECT id, cedula, nombre, capitulo, articulo, paragrafo, tipo_cambio, estado, created_at "
-        f"FROM proposals {where} ORDER BY id DESC"  # nosec B608
+        f"FROM proposals {where} ORDER BY id DESC LIMIT ? OFFSET ?"  # nosec B608
     )
-    rows = fetchall(consulta, tuple(params))
-    conteo = {key: 0 for key in ESTADOS}
+    rows = fetchall(consulta, (*params, PROPUESTAS_POR_PAGINA, (pagina - 1) * PROPUESTAS_POR_PAGINA))
+    conteo = dict.fromkeys(ESTADOS, 0)
     for row in fetchall("SELECT estado, COUNT(*) AS total FROM proposals GROUP BY estado"):
         if row["estado"] in conteo:
             conteo[row["estado"]] = int(row["total"])
-    return render_template("admin_proposals.html", rows=rows, q=q, estado=estado, conteo=conteo)
+    return render_template(
+        "admin_proposals.html", rows=rows, q=q, estado=estado, conteo=conteo,
+        total=total, pagina=pagina, paginas=paginas,
+        desde=(pagina - 1) * PROPUESTAS_POR_PAGINA + 1 if total else 0,
+        hasta=min(pagina * PROPUESTAS_POR_PAGINA, total),
+    )
 
 
 MAX_OBSERVACION = 2000
@@ -2590,6 +2590,11 @@ def _render_proposal_detail(proposal_id, errores=None, form=None, status=200):
             """,
             (proposal_row["articulo"], proposal_id),
         )
+    version = None
+    if proposal_row["statute_version_id"]:
+        version = fetchone(
+            "SELECT id, cargado_at, origen FROM statute_versions WHERE id = ?", (proposal_row["statute_version_id"],)
+        )
     if form is None:
         form = {"observacion": "", "unifica_con": ", ".join(str(row["id"]) for row in unifica_con)}
     return render_template(
@@ -2597,6 +2602,7 @@ def _render_proposal_detail(proposal_id, errores=None, form=None, status=200):
         proposal=proposal_row, unifica_con=unifica_con, unificadas_aqui=unificadas_aqui,
         historial=historial, relacionadas=relacionadas, errores=errores or [], form=form,
         max_observacion=MAX_OBSERVACION,
+        version=version,
     ), status
 
 
@@ -2671,7 +2677,8 @@ def admin_proposal_decide(proposal_id):
     )
     registrar_accion(
         "decision_propuesta",
-        f"propuesta={proposal_id} {actual['estado']}->{decision}" + (f" unifica_con={unifica_txt}" if unifica_txt else ""),
+        f"propuesta={proposal_id} {actual['estado']}->{decision}"
+        + (f" unifica_con={unifica_txt}" if unifica_txt else ""),
         usuario_id=user["id"],
     )
     detalle = f" con {unifica_txt}" if unifica_txt else ""
@@ -2724,7 +2731,7 @@ def admin_export():
         "Página", "Texto de referencia", "Tipo de solicitud", "Propuesta", "Justificación",
         "Modalidad", "Grupo", "Autorización datos", "Fecha",
         "Estado", "Observaciones de la decisión", "Unificada con", "Propuestas unificadas en esta",
-        "Decidido por", "Fecha de la decisión",
+        "Decidido por", "Fecha de la decisión", "Versión del Estatuto",
     ])
     for row in rows:
         data = dict(row)
@@ -2734,15 +2741,17 @@ def admin_export():
             data.get("articulo"), data.get("paragrafo"), data.get("numeral"), data.get("literal"),
             data.get("pagina"), data.get("referencia_texto"), data.get("tipo_cambio"),
             data.get("propuesta"), data.get("justificacion"), data.get("modalidad_propuesta"),
-            data.get("grupo_propuesta"), data.get("consentimiento_at"), data.get("created_at"),
+            data.get("grupo_propuesta"), fecha_legible(data.get("consentimiento_at"), True),
+            fecha_legible(data.get("created_at"), True),
             ESTADOS.get(data.get("estado") or "pendiente", data.get("estado")),
             data.get("estado_observacion"), ", ".join(unifica_con[pid]), ", ".join(unificadas_aqui[pid]),
-            data.get("estado_usuario"), data.get("estado_at"),
+            data.get("estado_usuario"), fecha_legible(data.get("estado_at"), True),
+            data.get("statute_version_id"),
         ])
     ajustar(ws, {
         "A": 8, "B": 18, "C": 30, "D": 34, "E": 12, "F": 14, "G": 12, "H": 10,
         "I": 10, "J": 65, "K": 20, "L": 70, "M": 70, "N": 22, "O": 26, "P": 22, "Q": 22,
-        "R": 14, "S": 60, "T": 18, "U": 22, "V": 28, "W": 22,
+        "R": 14, "S": 60, "T": 18, "U": 22, "V": 28, "W": 22, "X": 12,
     })
 
     ws_historial = wb.create_sheet("Historial de decisiones")
@@ -2750,7 +2759,8 @@ def admin_export():
     for decision in historial:
         fila(ws_historial, [
             decision["proposal_id"], ESTADOS.get(decision["estado"], decision["estado"]),
-            decision["observacion"], decision["unifica_con"], decision["usuario_nombre"], decision["created_at"],
+            decision["observacion"], decision["unifica_con"], decision["usuario_nombre"],
+            fecha_legible(decision["created_at"], True),
         ])
     ajustar(ws_historial, {"A": 11, "B": 14, "C": 80, "D": 18, "E": 30, "F": 22})
 
@@ -2818,7 +2828,8 @@ def restablecer_admin(correo, nombre):
             )
             user_id = _direct_execute(conn, "SELECT id FROM admin_users WHERE correo = ?", (correo_n,)).fetchone()["id"]
         _direct_execute(
-            conn, "UPDATE admin_password_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL", (ahora, user_id),
+            conn, "UPDATE admin_password_tokens SET used_at = ? WHERE user_id = ? AND used_at IS NULL",
+            (ahora, user_id),
         )
         _direct_execute(
             conn,

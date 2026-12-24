@@ -1,5 +1,5 @@
-﻿# Funciones compartidas por actualizar.ps1, respaldo-diario.ps1, restaurar-respaldo.ps1 y
-# probar-restauracion.ps1.
+﻿# Funciones compartidas por actualizar.ps1, respaldo-diario.ps1, restaurar-respaldo.ps1,
+# probar-restauracion.ps1 y las pruebas de tests\.
 # Solo define funciones: se carga con ". $PSScriptRoot\respaldo-comun.ps1".
 #
 # Formato de un respaldo cifrado (.dump.enc):
@@ -42,11 +42,34 @@ function Get-DestinoPg([string]$Url) {
     }
 }
 
+# Indica si un servidor es este mismo equipo: localhost, su nombre o una IP de sus interfaces (por
+# ejemplo, la del adaptador de Docker por la que entran los contenedores). pg_hba.conf suele admitir
+# al usuario administrador de PostgreSQL solo por la dirección local.
+function Test-DireccionLocal([string]$Servidor) {
+    if ($Servidor -in @("localhost", "127.0.0.1", "::1", [Environment]::MachineName)) { return $true }
+    try {
+        $propias = [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces() |
+            ForEach-Object { $_.GetIPProperties().UnicastAddresses } |
+            ForEach-Object { $_.Address.ToString() }
+    } catch { return $false }
+    return ($Servidor -in @($propias))
+}
+
 # Ejecuta un comando nativo sin que su salida de error lo convierta en error fatal (PowerShell 5.1
 # con ErrorActionPreference=Stop); el resultado se comprueba después con $LASTEXITCODE.
+# En Windows PowerShell, la salida se lee con la página de códigos ANSI del sistema (la que usan las
+# herramientas de PostgreSQL) y no con la de la consola: si no, «falló» se lee «fall¾».
 function Invoke-Nativo([scriptblock]$Bloque) {
     $previo = $ErrorActionPreference; $ErrorActionPreference = "Continue"
-    try { & $Bloque } finally { $ErrorActionPreference = $previo }
+    $codificacion = $null
+    if ($PSVersionTable.PSEdition -ne "Core") {
+        try { $codificacion = [Console]::OutputEncoding; [Console]::OutputEncoding = [Text.Encoding]::Default }
+        catch { $codificacion = $null }   # sin consola (tarea programada): se deja como está
+    }
+    try { & $Bloque } finally {
+        $ErrorActionPreference = $previo
+        if ($codificacion) { try { [Console]::OutputEncoding = $codificacion } catch { } }
+    }
 }
 
 # Ruta de pg_dump / pg_restore: la del PATH o la de la instalación de PostgreSQL más reciente.
@@ -156,6 +179,31 @@ function Unprotect-Respaldo([string]$Entrada, [string]$Salida, [string]$Secreto)
         if ($flujoSalida) { $flujoSalida.Dispose() }
         if ($descifrador) { $descifrador.Dispose() }
         $flujoEntrada.Dispose(); $aes.Dispose()
+    }
+}
+
+# Límites de recursos de cada contenedor de la aplicación: un pico (p. ej. al procesar un Estatuto
+# nuevo) no agota el servidor, que comparte con PostgreSQL, Tomcat y el otro entorno.
+function Get-LimitesContenedor {
+    $cpus = [Math]::Min(2, [Environment]::ProcessorCount)
+    return @("--memory", "2g", "--cpus", "$cpus")
+}
+
+# Desde 1.5.0 la imagen corre como ContainerUser, sin privilegios de administrador. Un volumen
+# nuevo, o uno creado por una versión anterior, solo lo modifica ContainerAdministrator: se le da a
+# ContainerUser permiso de modificación heredable. Es idempotente y una imagen anterior (que corre
+# como administrador) funciona igual, así que también sirve al revertir. ContainerUser se indica
+# por su SID (S-1-5-93-2-2, la cuenta virtual "User Manager\ContainerUser"): icacls no resuelve el nombre.
+# $Volumenes: los argumentos "-v volumen:carpeta" de docker run. Devuelve $true si lo logró.
+function Set-PermisosVolumenes([string]$Imagen, [string[]]$Volumenes) {
+    $carpetas = foreach ($v in $Volumenes) { if ($v -ne "-v") { $v.Substring($v.IndexOf(":") + 1) } }
+    $comando = ($carpetas | ForEach-Object { "icacls $_ /grant *S-1-5-93-2-2:(OI)(CI)M /Q" }) -join " && "
+    $previo = $ErrorActionPreference; $ErrorActionPreference = "Continue"
+    try {
+        docker run --rm --isolation process --user ContainerAdministrator @Volumenes $Imagen cmd /c $comando | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    } finally {
+        $ErrorActionPreference = $previo
     }
 }
 

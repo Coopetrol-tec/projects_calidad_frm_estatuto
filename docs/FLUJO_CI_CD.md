@@ -40,10 +40,24 @@ El job **Pruebas** (obligatorio para fusionar en `develop` y en `main`) comprueb
 | Los `.lock` corresponden a `requirements*.txt` | se cambió un `.txt` sin regenerar su `.lock` |
 | `pip-audit` | alguna dependencia fijada tiene una vulnerabilidad conocida |
 | `bandit` | hay un hallazgo de seguridad de severidad media o alta en el código |
+| `ruff` | una regla de `pyproject.toml` no se cumple (errores frecuentes, imports, líneas de más de 120 caracteres) |
+| `mypy` | un tipo no es coherente en los módulos listados en `pyproject.toml` |
 | Scripts de despliegue | un `.sh` o `.ps1` no compila, o un `.ps1` con tildes no tiene BOM |
 | Hooks y cifrado de respaldos | el hook de un runner admite un trabajo que debe rechazar, o el cifrado no se descifra igual |
 | Pruebas (SQLite) | falla una prueba o la cobertura baja del 75 % |
 | Pruebas con PostgreSQL | falla un flujo contra PostgreSQL 16 (servicio del job) |
+
+El job **Extremo a extremo y accesibilidad** corre en paralelo: levanta la aplicación y recorre en
+Google Chrome los flujos del asociado (validar, proponer, finalizar), de la Comisión (buscar y decidir) y
+del Administrador (cargar la base, exportar el Excel, crear un usuario). En cada pantalla axe-core
+revisa WCAG 2.1 A y AA y el job falla ante un hallazgo grave o crítico. Los despliegues a QA y a
+producción esperan a los dos jobs.
+
+El job **Imagen de Windows sin privilegios** (runner `windows-2025`) construye `Dockerfile.windows`
+y ejecuta `tests/probar-imagen-windows.ps1`: la aplicación corre como `ContainerUser`, puede usar
+volúmenes creados por una versión anterior después de `Set-PermisosVolumenes`, arranca con los
+límites de recursos y pasa el healthcheck. Tarda varios minutos; no frena a QA (imagen de Linux),
+pero el despliegue a producción lo espera.
 
 ## Dependencias
 

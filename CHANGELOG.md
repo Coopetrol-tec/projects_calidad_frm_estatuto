@@ -4,6 +4,72 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 `coopetrol/estatutos:X.Y.Z`. Para volver a una versión anterior ver
 "Volver a una versión anterior" en `DESPLIEGUE_DOCKER.md`.
 
+## 1.5.0 — 2026-12-24
+
+**Al desplegar:**
+- El primer arranque aplica las migraciones 1 a 5. Revise en el log si alguna restricción se omitió
+  por datos antiguos (`cmd /c "docker logs estatutos 2>&1 | findstr /i migraci"`).
+- El contenedor pasa a correr como `ContainerUser`; `actualizar.ps1` ajusta los permisos de los
+  volúmenes. Compruébelo con `docker exec estatutos whoami` (`user manager\containeruser`).
+- Volver a 1.4.0 con `-Revertir` sigue funcionando. Esa versión mostraría algunas fechas con el
+  sufijo de zona horaria (`-05:00`).
+
+- **Migraciones versionadas del esquema** (`migraciones.py`, tabla `schema_migrations`): se aplican
+  al arrancar, una sola vez, en una transacción y con bloqueo. Si una falla, la base queda como
+  estaba y la aplicación no arranca, así que `actualizar.ps1` conserva la versión anterior.
+- **Integridad en la base**:
+  - claves foráneas en decisiones, uniones, enlaces de acceso y auditoría;
+  - valores permitidos (`CHECK`) para estados, tipo de solicitud y perfiles;
+  - índices para las consultas frecuentes.
+
+  Una restricción que los datos existentes no cumplen se omite con un aviso en el log, en lugar de
+  impedir el arranque.
+- **Fechas con zona horaria**: se guardan en ISO 8601 con desplazamiento
+  (`2026-12-24T10:30:00-05:00`). Las anteriores reciben el desplazamiento del servidor. En pantalla
+  y en Excel se muestran en hora local.
+- **Versiones del Estatuto**:
+  - cada PDF queda registrado con su huella SHA-256 y una copia en `data/versiones`;
+  - cada propuesta guarda la versión sobre la que se hizo, visible en el detalle (con enlace al
+    PDF de esa versión) y en el Excel;
+  - si ya hay propuestas, reemplazar el Estatuto exige confirmación;
+  - el panel avisa qué textos no editables ya no existen en el documento nuevo;
+  - al actualizar, el Estatuto vigente queda como primera versión y las propuestas existentes se
+    asocian a ella.
+- **Reintento de confirmaciones por correo**:
+  - cada 10 minutos (`NOTIFICACIONES_REINTENTO_MIN`) se reenvían las que quedaron pendientes por un
+    reinicio, las interrumpidas y las fallidas, hasta 8 intentos;
+  - ninguna se envía dos veces, aunque haya varios procesos;
+  - también se puede lanzar a mano con `python -m flask --app app reintentar-notificaciones`.
+- **Contraseñas comunes**: el panel rechaza las más usadas y las que son una palabra o nombre común,
+  el nombre de la entidad o parte del correo con números o símbolos al inicio o al final
+  («Colombia2026!»). La lista es local (`utils/claves_comunes.txt`): la contraseña no sale del
+  servidor. Las contraseñas actuales siguen sirviendo; la regla aplica al crear o cambiar una.
+- El listado de propuestas se pagina de 100 en 100, conservando la búsqueda y el filtro.
+- La estructura del Estatuto se lee una vez por cambio del archivo, no en cada petición.
+- El CI revisa el estilo y los errores frecuentes con `ruff` y los tipos con `mypy`
+  (configuración en `pyproject.toml`).
+- **Pruebas en el navegador** (`tests_e2e`, Playwright): los recorridos del asociado, la Comisión y
+  el Administrador, con revisión de accesibilidad (axe-core, WCAG 2.1 A y AA) en cada pantalla. Los
+  despliegues esperan a que pasen.
+- **Contenedor de producción sin privilegios**: la imagen de Windows corre como `ContainerUser` en
+  lugar de `ContainerAdministrator`. `actualizar.ps1` da a ese usuario permiso sobre los volúmenes
+  existentes antes de arrancar (también al revertir, sin afectar a las versiones anteriores).
+- **Límites de recursos**: en producción, cada contenedor tiene hasta 2 GB de memoria y 2 CPU; en QA,
+  la aplicación 1 GB, 2 CPU y 256 procesos, y PostgreSQL 1 GB, 1 CPU y 200 procesos.
+- El CI construye y prueba la imagen de Windows en Windows Server 2025 (usuario, permisos de
+  volúmenes anteriores, límites y healthcheck); el despliegue a producción espera esa prueba.
+- Documentación nueva en `docs/`: requisitos con criterios de aceptación y sus pruebas
+  (`REQUISITOS.md`), arquitectura con diagramas C4, modelo de datos, diccionario y decisiones
+  (`ARQUITECTURA.md`) y plan de recuperación con RTO/RPO, runbook y rotación de secretos
+  (`PLAN_RECUPERACION.md`).
+- Accesibilidad: el enlace a la política de datos se distingue sin depender del color, y suben de
+  contraste el paso pendiente del asistente, los textos de las tarjetas del tablero y el botón
+  «Aceptar» al finalizar el registro.
+- `deploy\probar-restauracion.ps1`: si PostgreSQL está en el mismo servidor, entra por `127.0.0.1`
+  (antes usaba la dirección de `DATABASE_URL`, que `pg_hba.conf` no admite para `postgres`).
+- Los mensajes de las herramientas de PostgreSQL ya no salen con caracteres cambiados en Windows
+  PowerShell (`fall¾` en lugar de `falló`).
+
 ## 1.4.0 — 2026-12-23
 
 - **Límites de intentos compartidos y persistentes**: los intentos fallidos de validación del

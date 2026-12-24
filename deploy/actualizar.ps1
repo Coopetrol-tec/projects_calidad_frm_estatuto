@@ -30,7 +30,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path $PSScriptRoot -Parent)
-. (Join-Path $PSScriptRoot "respaldo-comun.ps1")   # Get-ConexionPg
+. (Join-Path $PSScriptRoot "respaldo-comun.ps1")   # Get-ConexionPg, Set-PermisosVolumenes, ...
 
 $Repo = "coopetrol/estatutos"
 # $War: proxy de Tomcat que publica el entorno (vacío = no se publica en Tomcat).
@@ -105,10 +105,15 @@ function ArchivarLogs {
         $ErrorActionPreference = $previo
     }
 }
+# Límites de memoria y CPU, y permisos de ContainerUser en los volúmenes (ver respaldo-comun.ps1).
+$limites = Get-LimitesContenedor
 function Iniciar($img) {
     ArchivarLogs
     Silencioso { docker rm -f $Contenedor }
-    docker run -d --name $Contenedor --restart unless-stopped --isolation process `
+    if (-not (Set-PermisosVolumenes $img $volumenes)) {
+        Aviso "No se pudieron ajustar los permisos de los volúmenes de $Contenedor."
+    }
+    docker run -d --name $Contenedor --restart unless-stopped --isolation process @limites `
         --env-file $EnvFile -p "${Puerto}:8000" @opcionesLog @volumenes $img | Out-Null
     if ($LASTEXITCODE -ne 0) { Fallar "No se pudo iniciar el contenedor con $img." }
 }

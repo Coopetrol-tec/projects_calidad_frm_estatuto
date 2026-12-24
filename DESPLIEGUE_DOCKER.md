@@ -50,6 +50,8 @@ Red interna ─HTTP:8546─► contenedor "app" (Gunicorn) ─► contenedor "db
 | Proxy | `deploy\tomcat\estatutos.war` y `estatutos-empleados.war` en `webapps` de Tomcat 9 (`C:\prod\tomcat9java8\apache-tomcat-9.0.85`), que comparte el puerto 8546 con otros sistemas |
 | Base de datos | PostgreSQL 16 del host; `DATABASE_URL` usa `172.26.144.1` (los contenedores Windows no resuelven `host.docker.internal`) |
 | Firewall | `actualizar.ps1` bloquea el acceso remoto a los puertos locales 8547/8549 (HTTP sin TLS): solo Tomcat llega a ellos |
+| Usuario del contenedor | `ContainerUser`, sin privilegios de administrador (desde 1.5.0); solo escribe en sus volúmenes |
+| Recursos | Cada contenedor: hasta 2 GB de memoria y 2 CPU |
 
 ### Actualizar
 
@@ -70,7 +72,9 @@ El script:
    con ella la configuración y la conexión a la base.
 4. Respalda la base con `pg_dump` en `backups\<instancia>_<fecha>_antes_de_<versión>.sql`.
 5. Archiva los logs del contenedor actual y lo reemplaza; si la versión nueva no responde, vuelve
-   sola a la anterior.
+   sola a la anterior. Antes de arrancarlo da a `ContainerUser` permiso de modificación sobre los
+   volúmenes (los de versiones anteriores solo los modificaba `ContainerAdministrator`), y lo
+   arranca con los límites de memoria y CPU (`Get-LimitesContenedor` en `respaldo-comun.ps1`).
 6. Conserva las 5 imágenes y los 20 respaldos previos más recientes, y actualiza el `.war` de
    Tomcat si cambió.
 
@@ -154,6 +158,10 @@ sudo deploy/qa.sh revertir            # vuelve a la versión anterior (o: revert
   base temporal y deja un acta con los tiempos en `C:\ProgramData\EstatutosRespaldo\actas`. No toca
   la base de la aplicación. Agregue `-Instancia empleados` para la otra base.
 
+  Si PostgreSQL está en el mismo servidor, el script entra por `127.0.0.1`: `pg_hba.conf` admite al
+  usuario `postgres` solo por la dirección local, no por la del adaptador de Docker que usa la
+  aplicación. Con otra configuración, indique la dirección con `-Servidor`.
+
 ### Logs
 
 | Dónde | Qué | Retención |
@@ -200,6 +208,8 @@ queda en la tabla `notifications`; un fallo de correo nunca impide finalizar el 
 | `/estatutos` da 404 de Tomcat | Que exista `webapps\estatutos.war` y revisar `logs\catalina.*.log` |
 | Un asociado o administrador dice estar bloqueado | Esperar el tiempo indicado en pantalla; el administrador puede usar el enlace de recuperación |
 | Retirar la publicación | Borrar `webapps\estatutos.war`; Tomcat la retira sola |
+| `docker logs` muestra `PermissionError` o `Acceso denegado` en `C:\app\data` | Volver a desplegar (ajusta los permisos), o una vez: `docker run --rm --isolation process --user ContainerAdministrator -v estatuto_data:C:\app\data coopetrol/estatutos:windows icacls C:\app\data /grant "*S-1-5-93-2-2:(OI)(CI)M"` (el SID de `ContainerUser`) (igual para `_pages` e `_instance`) |
+| Quién ejecuta la aplicación | `docker exec estatutos whoami` debe responder `user manager\containeruser` |
 
 ## Anexo: variantes no vigentes
 
