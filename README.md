@@ -70,6 +70,13 @@ python -m ruff check .
 python -m mypy
 ```
 
+`tests_e2e/` recorre los flujos en un navegador real y revisa la accesibilidad con axe-core:
+
+```powershell
+python -m playwright install chromium            # una vez; o use Edge: --browser-channel msedge
+python -m pytest -q tests_e2e
+```
+
 ## 3. Acceso al panel
 
 El panel no usa una contraseña compartida: cada persona entra con su correo y su contraseña.

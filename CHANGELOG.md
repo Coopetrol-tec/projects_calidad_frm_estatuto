@@ -40,6 +40,12 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 - La estructura del Estatuto se lee una vez por cambio del archivo, no en cada petición.
 - El CI revisa el estilo y los errores frecuentes con `ruff` y los tipos con `mypy`
   (configuración en `pyproject.toml`).
+- **Pruebas en el navegador** (`tests_e2e`, Playwright): los recorridos del asociado, la Comisión y
+  el Administrador, con revisión de accesibilidad (axe-core, WCAG 2.1 A y AA) en cada pantalla. Los
+  despliegues esperan a que pasen.
+- Accesibilidad: el enlace a la política de datos se distingue sin depender del color, y suben de
+  contraste el paso pendiente del asistente, los textos de las tarjetas del tablero y el botón
+  «Aceptar» al finalizar el registro.
 - `deploy\probar-restauracion.ps1`: si PostgreSQL está en el mismo servidor, entra por `127.0.0.1`
   (antes usaba la dirección de `DATABASE_URL`, que `pg_hba.conf` no admite para `postgres`).
 - Los mensajes de las herramientas de PostgreSQL ya no salen con caracteres cambiados en Windows

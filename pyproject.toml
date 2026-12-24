@@ -17,6 +17,7 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "C4"]
 # Las pruebas importan fixtures de otros módulos (pytest las usa por nombre) y llevan SQL y datos largos.
 "tests/*.py" = ["F401", "F811", "E501"]
 "tests_pg/*.py" = ["F401", "F811", "E501"]
+"tests_e2e/*.py" = ["F401", "F811", "E501"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["app", "migraciones", "notificaciones", "utils", "conftest", "test_app"]

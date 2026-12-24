@@ -47,6 +47,12 @@ El job **Pruebas** (obligatorio para fusionar en `develop` y en `main`) comprueb
 | Pruebas (SQLite) | falla una prueba o la cobertura baja del 75 % |
 | Pruebas con PostgreSQL | falla un flujo contra PostgreSQL 16 (servicio del job) |
 
+El job **Extremo a extremo y accesibilidad** corre en paralelo: levanta la aplicación y recorre en
+Chromium los flujos del asociado (validar, proponer, finalizar), de la Comisión (buscar y decidir) y
+del Administrador (cargar la base, exportar el Excel, crear un usuario). En cada pantalla axe-core
+revisa WCAG 2.1 A y AA y el job falla ante un hallazgo grave o crítico. Los despliegues a QA y a
+producción esperan a los dos jobs.
+
 ## Dependencias
 
 `requirements.txt` y `requirements-dev.txt` declaran rangos; las imágenes Docker y el CI instalan

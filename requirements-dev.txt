@@ -8,5 +8,9 @@ bandit>=1.8,<2
 pip-audit>=2.9,<3
 ruff>=0.8,<1
 mypy>=1.13,<2
+# Pruebas de extremo a extremo en el navegador (tests_e2e) y accesibilidad con axe-core.
+playwright>=1.49,<2
+pytest-playwright>=0.6,<1
+axe-playwright-python>=0.1.4,<1
 # uv: comprueba en el CI que los .lock corresponden a estos archivos.
 uv>=0.9,<1

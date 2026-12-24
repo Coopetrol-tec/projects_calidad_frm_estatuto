@@ -41,6 +41,8 @@ body {
 }
 a { color: var(--green-dark); text-decoration: none; }
 a:hover { text-decoration: underline; }
+/* Un enlace dentro de un texto se distingue también sin color (WCAG 1.4.1). */
+:where(p, li, small, .consent-row) a:not(.btn) { text-decoration: underline; text-underline-offset: .15em; }
 button, input, select, textarea { font: inherit; }
 button { color: inherit; }
 img { display: block; max-width: 100%; }
@@ -270,7 +272,7 @@ input:focus, select:focus, textarea:focus {
 /* Proposal flow */
 .proposal-container { padding: 22px; }
 .stepper { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
-.stepper-item { display: flex; align-items: center; gap: 8px; color: #90a099; font-size: .92rem; }
+.stepper-item { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: .92rem; }
 .stepper-item span {
   width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center;
   background: #e5ebe7; font-weight: 800;
@@ -480,7 +482,7 @@ input:focus, select:focus, textarea:focus {
 }
 .kpi-card span { color: var(--muted); font-size: .84rem; font-weight: 650; }
 .kpi-card strong { display: block; margin: 5px 0 1px; font-size: 1.8rem; line-height: 1; }
-.kpi-card small { color: #8a9992; }
+.kpi-card small { color: var(--muted); }
 .dashboard-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(280px, .65fr); gap: 14px; margin-bottom: 14px; }
 .dashboard-panel {
   background: #fff;
@@ -1081,7 +1083,7 @@ body.modal-open { overflow: hidden; }
   padding: 13px 22px;
   border: 0;
   border-radius: 12px;
-  background: #079447;
+  background: var(--green);  /* blanco sobre verde: 4,9:1 */
   color: #fff;
   font: inherit;
   font-weight: 700;
@@ -1156,7 +1158,7 @@ body.modal-open { overflow: hidden; }
   padding: 13px 22px;
   border: 0;
   border-radius: 12px;
-  background: #079447;
+  background: var(--green);  /* blanco sobre verde: 4,9:1 */
   color: #fff;
   font: inherit;
   font-weight: 700;

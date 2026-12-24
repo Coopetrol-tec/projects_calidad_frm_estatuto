@@ -40,4 +40,5 @@ docs
 requirements-dev.txt
 requirements-dev.lock
 tests_pg
+tests_e2e
 backup
