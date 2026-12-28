@@ -37,6 +37,7 @@ os.environ.update({
     "ADMIN_INICIALES": "",
     "APP_ENV": "development",
     "EMAIL_HOST": "",
+    "MAIL_HOST": "",
     "DEFAULT_FROM_EMAIL": "",
     "NOTIFICACIONES_REINTENTO_MIN": "0",
 })

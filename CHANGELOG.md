@@ -4,6 +4,27 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 `coopetrol/estatutos:X.Y.Z`. Para volver a una versión anterior ver
 "Volver a una versión anterior" en `DESPLIEGUE_DOCKER.md`.
 
+## Sin publicar
+
+**Al desplegar:**
+- Sin cambios en la base de datos ni en los `.war` de Tomcat.
+- Nueva sección opcional `MAIL_*` en el `.env` (ver `.env.production.example`). Si no se agrega, todo
+  sigue saliendo por `EMAIL_*` como antes. Volver a 1.6.1 con `-Revertir` funciona, pero 1.6.1 ignora
+  `MAIL_*`: los enlaces de acceso volverían a salir por `EMAIL_*`.
+
+- El correo se configura en dos secciones del `.env`: **notificaciones de la aplicación** (`EMAIL_*`:
+  la confirmación al finalizar el registro y su reintento) y **notificaciones de usuarios** (`MAIL_*`:
+  los enlaces para crear o restablecer la contraseña del panel). Cada una puede usar su propio
+  servidor, buzón y remitente. `MAIL_ENCRYPTION` admite `tls` (STARTTLS; en el puerto 465, TLS
+  implícito) o `ssl`, y `MAIL_FROM_NAME` es el nombre visible del remitente.
+- Si `MAIL_HOST` está definido pero la sección no se puede usar (`MAIL_MAILER` distinto de `smtp`,
+  cifrado o puerto inválidos, sin remitente, o usuario y contraseña sin cifrado), la aplicación no
+  arranca y el mensaje nombra la variable; al desplegar, el script lo detecta antes de reemplazar el
+  contenedor.
+- Al arrancar, el registro indica qué sección y qué servidor usa cada tipo de correo (sin usuario ni
+  contraseña), y cada enlace de acceso emitido indica la sección. `actualizar.ps1` prueba la conexión
+  con los dos servidores.
+
 ## 1.6.1 — 2026-12-24
 
 **Al desplegar:**

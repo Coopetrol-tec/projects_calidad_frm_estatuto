@@ -83,7 +83,7 @@ perderse sin autorización (Ley 1581 de 2012).
 |---|---|---|---|
 | `SECRET_KEY` | `.env.production`, `.env.empleados` | Valor nuevo de 64 caracteres aleatorios y volver a desplegar | Se cierran todas las sesiones, de asociados y del panel |
 | Contraseña de la base | `DATABASE_URL` y PostgreSQL | `ALTER ROLE … PASSWORD …`, actualizar el `.env` y volver a desplegar | Ninguno si se hace en ese orden, en una ventana corta |
-| Contraseña del correo | `EMAIL_HOST_PASSWORD` | Cambiarla en el servidor de correo, luego en el `.env` y volver a desplegar | Los correos fallidos entre tanto se reintentan |
+| Contraseñas del correo | `EMAIL_HOST_PASSWORD` (aplicación) y `MAIL_PASSWORD` (cuentas del panel) | Cambiarla en el servidor de correo, luego en el `.env` y volver a desplegar | Los correos fallidos entre tanto se reintentan |
 | Clave de respaldos | `clave.txt` | Clave nueva; **conservar la anterior** mientras existan respaldos cifrados con ella (30 días) | Los respaldos nuevos usan la clave nueva |
 | Deploy key y runner | GitHub y el servidor | Nueva deploy key de solo lectura; volver a registrar el runner | Ninguno |
 | Contraseñas del panel | Cada usuario | Desactivar la cuenta (cierra su sesión), reactivarla y usar "Reenviar enlace" | La persona define una contraseña nueva con el enlace |

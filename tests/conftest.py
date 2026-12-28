@@ -22,6 +22,7 @@ def _puerto_libre() -> int:
 
 _TMP = Path(tempfile.mkdtemp(prefix="estatutos-pruebas-"))
 SMTP_PORT = _puerto_libre()
+SMTP_PORT_USUARIOS = _puerto_libre()
 os.environ.update({
     "DB_ENGINE": "sqlite",
     "SQLITE_PATH": str(_TMP / "app.db"),
@@ -36,6 +37,8 @@ os.environ.update({
     "EMAIL_HOST_USER": "",
     "EMAIL_HOST_PASSWORD": "",
     "DEFAULT_FROM_EMAIL": "COOPETROL <no-responder@coopetrol.coop>",
+    # Sin sección MAIL_*: los enlaces de acceso usan EMAIL_* (ver la fixture seccion_usuarios).
+    "MAIL_HOST": "",
     "NOTIFICACIONES_REINTENTO_MIN": "0",
 })
 
@@ -56,15 +59,40 @@ class _Buzon:
         return "250 OK"
 
 
-@pytest.fixture(scope="session")
-def buzon():
+def _servidor_smtp(puerto):
     from aiosmtpd.controller import Controller
 
     handler = _Buzon()
-    ctrl = Controller(handler, hostname="127.0.0.1", port=SMTP_PORT)
+    ctrl = Controller(handler, hostname="127.0.0.1", port=puerto)
     ctrl.start()
+    return handler, ctrl
+
+
+@pytest.fixture(scope="session")
+def buzon():
+    handler, ctrl = _servidor_smtp(SMTP_PORT)
     yield handler
     ctrl.stop()
+
+
+@pytest.fixture(scope="session")
+def buzon_usuarios():
+    """Segundo servidor SMTP: el de la sección MAIL_* (cuentas del panel)."""
+    handler, ctrl = _servidor_smtp(SMTP_PORT_USUARIOS)
+    yield handler
+    ctrl.stop()
+
+
+@pytest.fixture
+def seccion_usuarios(monkeypatch, buzon_usuarios):
+    """Activa la sección MAIL_* apuntando a buzon_usuarios."""
+    for nombre, valor in {
+        "MAIL_MAILER": "smtp", "MAIL_HOST": "127.0.0.1", "MAIL_PORT": str(SMTP_PORT_USUARIOS),
+        "MAIL_USERNAME": "", "MAIL_PASSWORD": "", "MAIL_ENCRYPTION": "",
+        "MAIL_FROM_ADDRESS": "cuentas@pruebas.coop", "MAIL_FROM_NAME": "COOPETROL Estatutos",
+    }.items():
+        monkeypatch.setenv(nombre, valor)
+    return buzon_usuarios
 
 
 @pytest.fixture(autouse=True)

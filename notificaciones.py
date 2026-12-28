@@ -1,8 +1,12 @@
-"""Notificaciones por correo electrónico al asociado.
+"""Notificaciones por correo electrónico.
 
-La configuración se toma de las variables EMAIL_* del entorno (.env / .env.qa /
-.env.production). El envío se hace en un hilo aparte para que el cierre del
-registro nunca quede esperando al servidor de correo.
+Dos canales, cada uno con su sección de variables del entorno (.env / .env.qa / .env.production):
+
+- "aplicacion" (EMAIL_*): la confirmación al asociado al finalizar el registro y su reintento.
+- "usuarios" (MAIL_*): las cuentas del panel, es decir, los enlaces para crear o restablecer la
+  contraseña. Si MAIL_HOST está vacío, este canal usa la misma sección EMAIL_*.
+
+El envío se hace en un hilo aparte para que la petición nunca quede esperando al servidor de correo.
 """
 
 import logging
@@ -13,8 +17,9 @@ import ssl
 import threading
 import time
 from email.message import EmailMessage
-from email.utils import formatdate, make_msgid, parseaddr
+from email.utils import formataddr, formatdate, make_msgid, parseaddr
 from html import escape
+from typing import Any, Literal
 
 log = logging.getLogger("estatutos.notificaciones")
 
@@ -22,6 +27,14 @@ EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 MAX_CORREO = 254
 REINTENTOS = (0, 10, 60)  # segundos de espera antes de cada intento
 SMTP_TIMEOUT = 20
+
+Canal = Literal["aplicacion", "usuarios"]
+# MAIL_ENCRYPTION (como en Laravel): tls = STARTTLS, salvo en el puerto 465, que es TLS implícito.
+CIFRADOS_MAIL = {"": "", "null": "", "none": "", "tls": "tls", "starttls": "tls", "ssl": "ssl", "smtps": "ssl"}
+_SIN_TLS = {
+    "EMAIL": "EMAIL_HOST_USER y EMAIL_HOST_PASSWORD requieren EMAIL_USE_TLS=true o EMAIL_USE_SSL=true",
+    "MAIL": "MAIL_USERNAME y MAIL_PASSWORD requieren MAIL_ENCRYPTION=tls o MAIL_ENCRYPTION=ssl",
+}
 
 
 def _env(name: str) -> str:
@@ -38,10 +51,11 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return value.lower() in {"1", "true", "yes", "si", "sí", "on"}
 
 
-def configuracion():
+def _seccion_aplicacion() -> dict[str, Any]:
     port_raw = _env("EMAIL_PORT")
     use_ssl = _env_bool("EMAIL_USE_SSL")
     return {
+        "seccion": "EMAIL",
         "host": _env("EMAIL_HOST"),
         "port": int(port_raw) if port_raw.isdigit() else (465 if use_ssl else 587),
         "user": _env("EMAIL_HOST_USER"),
@@ -52,9 +66,76 @@ def configuracion():
     }
 
 
-def correo_configurado() -> bool:
-    cfg = configuracion()
+def _seccion_usuarios() -> dict[str, Any]:
+    cifrado = CIFRADOS_MAIL.get(_env("MAIL_ENCRYPTION").lower())  # None si no se reconoce
+    port_raw = _env("MAIL_PORT")
+    port = int(port_raw) if port_raw.isdigit() else (465 if cifrado == "ssl" else 587)
+    use_ssl = cifrado == "ssl" or (cifrado == "tls" and port == 465)
+    direccion = _env("MAIL_FROM_ADDRESS") or _env("MAIL_USERNAME")
+    nombre = _env("MAIL_FROM_NAME")
+    return {
+        "seccion": "MAIL",
+        "host": _env("MAIL_HOST"),
+        "port": port,
+        "user": _env("MAIL_USERNAME"),
+        "password": _env("MAIL_PASSWORD"),
+        "use_tls": cifrado == "tls" and not use_ssl,
+        "use_ssl": use_ssl,
+        "from": formataddr((nombre, direccion)) if nombre and direccion else direccion,
+    }
+
+
+def configuracion(canal: Canal = "aplicacion") -> dict[str, Any]:
+    """Servidor y remitente del canal. "usuarios" usa la sección MAIL_* si tiene MAIL_HOST; si no,
+    la misma de la aplicación (EMAIL_*), como antes de existir la sección."""
+    if canal == "usuarios" and _env("MAIL_HOST"):
+        return _seccion_usuarios()
+    return _seccion_aplicacion()
+
+
+def correo_configurado(canal: Canal = "aplicacion") -> bool:
+    cfg = configuracion(canal)
     return bool(cfg["host"] and cfg["from"])
+
+
+CANALES: tuple[Canal, ...] = ("aplicacion", "usuarios")
+
+
+def resumen_configuracion() -> str:
+    """Qué sección y servidor usa cada canal, sin usuario ni contraseña (registro de arranque)."""
+    partes = []
+    for canal in CANALES:
+        cfg = configuracion(canal)
+        servidor = f"{cfg['host']}:{cfg['port']}" if correo_configurado(canal) else "sin configurar"
+        partes.append(f"{canal}={cfg['seccion']}_* {servidor}")
+    return " | ".join(partes)
+
+
+def _error_seccion_usuarios() -> str:
+    mailer = _env("MAIL_MAILER").lower()
+    if mailer not in ("", "smtp"):
+        return f"MAIL_MAILER solo admite smtp (valor recibido: {mailer!r})."
+    cifrado = _env("MAIL_ENCRYPTION").lower()
+    if cifrado not in CIFRADOS_MAIL:
+        return f"MAIL_ENCRYPTION debe ser tls, ssl o vacío (valor recibido: {cifrado!r})."
+    puerto = _env("MAIL_PORT")
+    if puerto and not puerto.isdigit():
+        return f"MAIL_PORT debe ser un número entero (valor recibido: {puerto!r})."
+    cfg = _seccion_usuarios()
+    if not normalizar_correo(parseaddr(cfg["from"])[1]):
+        return ("MAIL_HOST está definido pero falta MAIL_FROM_ADDRESS (remitente de los correos de acceso "
+                "al panel) o no es un correo válido.")
+    if cfg["user"] and cfg["password"] and not (cfg["use_tls"] or cfg["use_ssl"]):
+        return f"{_SIN_TLS['MAIL']}: la contraseña del buzón viajaría sin cifrar."
+    return ""
+
+
+def validar_configuracion() -> None:
+    """Detiene el arranque si la sección MAIL_* tiene MAIL_HOST pero no se puede usar. Al desplegar,
+    el script prueba `import app` antes de reemplazar el contenedor: el error se ve ahí."""
+    error = _error_seccion_usuarios() if _env("MAIL_HOST") else ""
+    if error:
+        raise RuntimeError(error)
 
 
 def normalizar_correo(value) -> str:
@@ -179,7 +260,7 @@ def construir_mensaje(destino: str, nombre: str, propuestas, app_name: str) -> E
 
 def construir_mensaje_acceso(destino, nombre, enlace, motivo, app_name, instancia, horas_vigencia=1) -> EmailMessage:
     """Enlace de un solo uso para crear (motivo="activacion") o restablecer la contraseña del panel."""
-    cfg = configuracion()
+    cfg = configuracion("usuarios")
     primera_vez = motivo == "activacion"
     accion = "crear" if primera_vez else "restablecer"
     panel = f"panel de administración de {app_name} ({instancia})"
@@ -239,13 +320,11 @@ class CorreoSinTLS(RuntimeError):
     pass
 
 
-def enviar(msg: EmailMessage) -> None:
-    cfg = configuracion()
+def enviar(msg: EmailMessage, canal: Canal = "aplicacion") -> None:
+    cfg = configuracion(canal)
     if cfg["user"] and cfg["password"] and not (cfg["use_tls"] or cfg["use_ssl"]):
         # La contraseña del buzón viajaría sin cifrar: no se envía.
-        raise CorreoSinTLS(
-            "EMAIL_HOST_USER y EMAIL_HOST_PASSWORD requieren EMAIL_USE_TLS=true o EMAIL_USE_SSL=true"
-        )
+        raise CorreoSinTLS(_SIN_TLS[cfg["seccion"]])
     contexto = ssl.create_default_context()
     servidor: smtplib.SMTP
     if cfg["use_ssl"]:
@@ -270,7 +349,7 @@ def limpiar_error(exc: Exception) -> str:
     return _CORREO_EN_TEXTO.sub(lambda m: enmascarar_correo(m.group(0)), texto)[:500]
 
 
-def enviar_en_segundo_plano(msg: EmailMessage, al_terminar) -> None:
+def enviar_en_segundo_plano(msg: EmailMessage, al_terminar, canal: Canal = "aplicacion") -> None:
     """Envía con reintentos en un hilo daemon.
 
     al_terminar(estado, intentos, error) se invoca al final con estado
@@ -283,7 +362,7 @@ def enviar_en_segundo_plano(msg: EmailMessage, al_terminar) -> None:
             if espera:
                 time.sleep(espera)
             try:
-                enviar(msg)
+                enviar(msg, canal)
                 al_terminar("enviado", intento, "")
                 return
             except Exception as exc:  # noqa: BLE001 - se registra y se reintenta

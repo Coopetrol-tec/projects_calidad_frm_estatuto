@@ -28,6 +28,7 @@ else:
         "ADMIN_INICIALES": "",
         "APP_ENV": "development",
         "EMAIL_HOST": "",
+        "MAIL_HOST": "",
         "DEFAULT_FROM_EMAIL": "",
     })
     import app as appmod  # noqa: E402
