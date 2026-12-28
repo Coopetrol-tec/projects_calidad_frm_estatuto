@@ -115,12 +115,16 @@ def test_se_informan_todos_los_errores_juntos():
     assert len(errores) == 3
 
 
-def test_cuota_diaria(monkeypatch):
-    monkeypatch.setattr(servicio, "MAX_PROPUESTAS_DIA", 30)
-    assert not servicio.cuota_diaria_alcanzada(29)
-    assert servicio.cuota_diaria_alcanzada(30)
-    assert servicio.mensaje_cuota_diaria() == (
+@pytest.mark.cuota_diaria
+def test_cuota_diaria():
+    assert not servicio.cuota_diaria_alcanzada(29, 30)
+    assert servicio.cuota_diaria_alcanzada(30, 30)
+    assert servicio.cuota_diaria_alcanzada(31, 30)
+    assert not servicio.cuota_diaria_alcanzada(30, 100)
+    assert servicio.mensaje_cuota_diaria(30) == (
         "Alcanzó el máximo de 30 propuestas por día. Podrá registrar más a partir de mañana.")
+    assert servicio.mensaje_cuota_diaria(1) == (
+        "Alcanzó el máximo de 1 propuesta por día. Podrá registrar más a partir de mañana.")
 
 
 # --- Panel: búsqueda, paginación y decisiones ------------------------------------------------

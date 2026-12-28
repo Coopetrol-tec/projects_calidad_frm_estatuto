@@ -7,8 +7,8 @@ import pytest
 from werkzeug.security import generate_password_hash
 
 from acceso.enlaces import emitir_token_clave
+from configuracion import ajustes
 from conftest import CSRF, cliente
-from propuestas import servicio as servicio_propuestas
 from propuestas.referencias import CAMPOS_REFERENCIA, regla_que_bloquea
 from sesiones.limites import AttemptLimiter, member_cedula_limiter
 
@@ -86,7 +86,7 @@ def test_sesion_del_asociado_cuota_y_salida(app, pg, asociado, monkeypatch):
         copia = dict(s)
     assert set(copia) <= {"member_sid", "_csrf_token", "_permanent", "_flashes"}
 
-    monkeypatch.setattr(servicio_propuestas, "MAX_PROPUESTAS_DIA", 2)
+    monkeypatch.setattr(ajustes, "cuota_diaria", lambda vigentes: 2)
     assert proponer(app, c).status_code == 200
     assert proponer(app, c).status_code == 200
     r = proponer(app, c)

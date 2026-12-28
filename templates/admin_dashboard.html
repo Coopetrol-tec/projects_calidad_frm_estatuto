@@ -97,7 +97,7 @@
             </button>
             <button type="button" data-admin-go="configuracion" class="status-list__row">
               <span class="status-check is-ok">✓</span>
-              <span><strong>Enlaces institucionales</strong><small>Admisión, datos personales y nombre del documento.</small></span>
+              <span><strong>Enlaces y límites</strong><small>Admisión, datos personales, nombre del documento y máximo de {{ cuota_diaria }} propuestas por persona y día.</small></span>
               <b>›</b>
             </button>
           </div>
@@ -316,13 +316,14 @@
     <div class="admin-view" data-admin-view="configuracion">
       <section class="dashboard-panel form-panel-admin">
         <div class="dashboard-panel__head dashboard-panel__head--border">
-          <div><span class="card-kicker">CONFIGURACIÓN GENERAL</span><h2>Enlaces y textos</h2><p>Solo se muestran los parámetros institucionales necesarios para el formulario.</p></div>
+          <div><span class="card-kicker">CONFIGURACIÓN GENERAL</span><h2>Enlaces, textos y límites</h2><p>Solo se muestran los parámetros institucionales necesarios para el formulario.</p></div>
         </div>
         <form method="post" action="{{ url_for('admin_settings') }}" class="admin-form">
           <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
           <label class="field"><span>Enlace de admisión en línea</span><input type="url" name="admission_url" value="{{ settings.admission_url }}" required></label>
           <label class="field"><span>Enlace de habeas data / tratamiento de datos</span><input type="url" name="privacy_url" value="{{ settings.privacy_url }}" required></label>
           <label class="field"><span>Nombre visible del documento</span><input name="statute_title" value="{{ settings.statute_title }}" required></label>
+          <label class="field"><span>Máximo de propuestas por persona y día</span><input type="number" name="max_propuestas_dia" value="{{ cuota_diaria }}" min="1" max="{{ cuota_maxima }}" step="1" inputmode="numeric" required aria-describedby="ayudaCuotaDiaria"><small id="ayudaCuotaDiaria">Cuenta las propuestas de cada cédula desde la medianoche. Entre 1 y {{ cuota_maxima }}; el valor inicial es {{ cuota_inicial }}. Un número alto facilita el registro masivo de propuestas no deseadas.</small></label>
           <div><button class="btn btn--primary" type="submit">Guardar cambios</button></div>
         </form>
       </section>

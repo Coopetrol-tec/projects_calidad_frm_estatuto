@@ -26,7 +26,8 @@ fallas e incidentes: [docs/PLAN_RECUPERACION.md](docs/PLAN_RECUPERACION.md).
   literal se precarga la referencia. Búsqueda por artículo o palabras.
 - Propuesta con tipo de solicitud, texto propuesto, justificación y modalidad (individual o de
   grupo). La referencia se valida contra el Estatuto vigente y respeta los textos bloqueados.
-- Varias propuestas por persona (máximo 30 por día) y correo de confirmación al finalizar.
+- Varias propuestas por persona (máximo por día ajustable en el panel; 30 al inicio) y correo de
+  confirmación al finalizar.
 
 ### Panel administrativo (`/admin`)
 - Ingreso con **correo y contraseña**, dos perfiles:
@@ -34,7 +35,8 @@ fallas e incidentes: [docs/PLAN_RECUPERACION.md](docs/PLAN_RECUPERACION.md).
   - **Comisión**: solo **Propuestas** (consultar y decidir).
 - Primer ingreso y recuperación de contraseña con un enlace por correo (un solo uso, vence en 1 hora).
 - Decisiones **Acepta**, **Rechaza** y **Unifica** con observaciones obligatorias e historial.
-- Carga de la base de asociados, reemplazo del PDF del Estatuto, textos no editables, configuración.
+- Carga de la base de asociados, reemplazo del PDF del Estatuto, textos no editables, configuración
+  (enlaces, título y máximo de propuestas por persona y día).
 - Búsqueda y filtro de propuestas, y exportación a Excel con estado, observaciones e historial.
 - Cada acción queda en la tabla `admin_audit` (usuario, fecha, IP), que no admite cambios ni borrados.
 

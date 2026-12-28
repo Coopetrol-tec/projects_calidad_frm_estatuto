@@ -685,10 +685,11 @@ def registrar_propuesta(miembro, nombre, structure, restrictions):
     /gracias), o None para volver a mostrar el formulario con los errores en mensajes flash."""
     is_ajax = es_peticion_asincrona()
     cedula = miembro["cedula"]
+    maximo = ajustes.cuota_diaria(repositorio_configuracion.get_settings())
     if servicio_propuestas.cuota_diaria_alcanzada(
-            repositorio_propuestas.contar_desde(cedula, date.today().isoformat())):
-        audit_log.warning("Cuota diaria de propuestas alcanzada")
-        propuesta, errors = None, [servicio_propuestas.mensaje_cuota_diaria()]
+            repositorio_propuestas.contar_desde(cedula, date.today().isoformat()), maximo):
+        audit_log.warning("Cuota diaria de propuestas alcanzada maximo=%s", maximo)
+        propuesta, errors = None, [servicio_propuestas.mensaje_cuota_diaria(maximo)]
     else:
         propuesta, errors = servicio_propuestas.validar_propuesta(request.form, structure, restrictions)
 
@@ -1310,6 +1311,9 @@ def admin_dashboard():
         structure_count=len(structure.get("items", [])),
         article_count=structure.get("article_count", 0),
         database_mode="PostgreSQL" if USE_POSTGRES else "SQLite local",
+        cuota_diaria=ajustes.cuota_diaria(repositorio_configuracion.get_settings()),
+        cuota_inicial=ajustes.CUOTA_DIARIA_INICIAL,
+        cuota_maxima=ajustes.CUOTA_DIARIA_MAXIMA,
     )
 
 
@@ -1653,10 +1657,10 @@ def admin_settings():
     if error:
         flash(error, "error")
         return redirect(url_for("admin_dashboard", section="configuracion"))
-    cambiados = ajustes.campos_cambiados(valores, repositorio_configuracion.get_settings())
+    detalle = ajustes.describir_cambios(valores, repositorio_configuracion.get_settings())
     repositorio_configuracion.guardar_ajustes(valores)
-    audit_log.info("Configuración modificada ip=%s", client_ip())
-    registrar_accion("configuracion_modificada", "campos=" + (",".join(cambiados) or "ninguno"))
+    audit_log.info("Configuración modificada ip=%s %s", client_ip(), detalle)
+    registrar_accion("configuracion_modificada", detalle)
     flash("Configuración guardada.", "success")
     return redirect(url_for("admin_dashboard", section="configuracion"))
 

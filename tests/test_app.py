@@ -498,21 +498,40 @@ def test_texto_espera(app, segundos, texto):
 
 # --- Cuota diaria, modo de carga y tamaño del cuerpo (FUN-04, FUN-05, SEC-15) --
 
-def test_cuota_diaria_de_propuestas(app, base, db, referencia, monkeypatch):
+def fijar_cuota_diaria(admin, maximo):
+    return admin.post("/admin/configuracion", data={"_csrf_token": CSRF, "max_propuestas_dia": str(maximo)},
+                      follow_redirects=True)
+
+
+@pytest.mark.cuota_diaria
+def test_cuota_diaria_de_propuestas(app, admin, base, db, referencia):
     hoy = db.execute(
         "SELECT COUNT(*) FROM proposals WHERE cedula = '1020304050' AND created_at >= date('now', 'localtime')"
     ).fetchone()[0]
-    monkeypatch.setattr(servicio_propuestas, "MAX_PROPUESTAS_DIA", hoy + 2)
-    c = nuevo_cliente(app)
-    ingresar(c, "1020304050", "2015-06-15")
-    assert enviar(c, referencia).status_code == 200
-    assert enviar(c, referencia).status_code == 200
-    antes = total_propuestas(db)
-    r = enviar(c, referencia)
-    assert r.status_code == 422
-    assert r.get_json()["errors"] == [
-        f"Alcanzó el máximo de {hoy + 2} propuestas por día. Podrá registrar más a partir de mañana."]
-    assert total_propuestas(db) == antes
+    try:
+        assert "Configuración guardada." in fijar_cuota_diaria(admin, hoy + 2).get_data(as_text=True)
+        c = nuevo_cliente(app)
+        ingresar(c, "1020304050", "2015-06-15")
+        assert enviar(c, referencia).status_code == 200
+        assert enviar(c, referencia).status_code == 200
+        antes = total_propuestas(db)
+        r = enviar(c, referencia)
+        assert r.status_code == 422
+        assert r.get_json()["errors"] == [
+            f"Alcanzó el máximo de {hoy + 2} propuestas por día. Podrá registrar más a partir de mañana."]
+        assert total_propuestas(db) == antes
+
+        # El Administrador sube el máximo en el panel: sigue registrando sin esperar ni desplegar.
+        fijar_cuota_diaria(admin, hoy + 3)
+        assert enviar(c, referencia).status_code == 200
+        assert total_propuestas(db) == antes + 1
+        detalle = db.execute(
+            "SELECT detalle FROM admin_audit WHERE accion = 'configuracion_modificada' ORDER BY id DESC LIMIT 1"
+        ).fetchone()[0]
+        assert detalle == f"campos=max_propuestas_dia ({hoy + 2} -> {hoy + 3})"
+    finally:
+        db.execute("UPDATE settings SET value = '30' WHERE key = 'max_propuestas_dia'")
+        db.commit()
 
 
 def test_modo_de_carga_invalido_no_toca_la_base(admin, base, db):

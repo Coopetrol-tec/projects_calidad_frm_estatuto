@@ -106,11 +106,16 @@ def app():
     return appmod
 
 
+def pytest_configure(config):
+    config.addinivalue_line("markers", "cuota_diaria: la prueba aplica el máximo diario de propuestas real")
+
+
 @pytest.fixture(autouse=True)
-def sin_cuota_diaria(monkeypatch):
+def sin_cuota_diaria(request, monkeypatch):
     """Las pruebas registran muchas propuestas con las mismas cédulas el mismo día; la cuota se
-    prueba aparte."""
-    monkeypatch.setattr(servicio_propuestas, "MAX_PROPUESTAS_DIA", 10**6)
+    prueba aparte, en las marcadas con @pytest.mark.cuota_diaria."""
+    if request.node.get_closest_marker("cuota_diaria") is None:
+        monkeypatch.setattr(servicio_propuestas, "cuota_diaria_alcanzada", lambda propuestas_hoy, maximo: False)
 
 
 @pytest.fixture(autouse=True)

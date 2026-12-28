@@ -19,8 +19,6 @@ MODALIDADES_PROPUESTA = ("Propuesta individual", MODALIDAD_GRUPO)
 GRUPOS_PROPUESTA = ("Consejo de Administración", "Agencia", "Administración")
 MIN_PROPUESTA = 10
 MAX_PROPUESTA = 10000
-# Propuestas por cédula en un mismo día: acota el abuso sin afectar el uso normal.
-MAX_PROPUESTAS_DIA = 30
 # Tope de cada campo de la referencia (capítulo, artículo, ...): solo descarta valores manipulados.
 # Los títulos de capítulo incluyen el nombre completo: el del Capítulo VIII mide 69 caracteres.
 MAX_CAMPO_REFERENCIA = 200
@@ -62,12 +60,14 @@ def _campo(formulario: Formulario, nombre: str) -> str:
     return str(formulario.get(nombre) or "").strip()
 
 
-def cuota_diaria_alcanzada(propuestas_hoy: int) -> bool:
-    return propuestas_hoy >= MAX_PROPUESTAS_DIA
+def cuota_diaria_alcanzada(propuestas_hoy: int, maximo: int) -> bool:
+    """maximo: propuestas por cédula y día que fijó el Administrador (configuracion.ajustes.cuota_diaria)."""
+    return propuestas_hoy >= maximo
 
 
-def mensaje_cuota_diaria() -> str:
-    return (f"Alcanzó el máximo de {MAX_PROPUESTAS_DIA} propuestas por día. "
+def mensaje_cuota_diaria(maximo: int) -> str:
+    propuestas = "propuesta" if maximo == 1 else "propuestas"
+    return (f"Alcanzó el máximo de {maximo} {propuestas} por día. "
             "Podrá registrar más a partir de mañana.")
 
 
