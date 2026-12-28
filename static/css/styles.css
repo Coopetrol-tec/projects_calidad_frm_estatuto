@@ -1154,3 +1154,28 @@ body.modal-open { overflow: hidden; }
 @media (max-width: 1050px) {
   .users-grid { grid-template-columns: 1fr; }
 }
+
+/* Aviso de cierre de sesión por inactividad (static/js/sesion.js): por encima del modal de propuesta. */
+.aviso-inactividad {
+  position: fixed;
+  left: 50%;
+  bottom: 24px;
+  transform: translateX(-50%);
+  z-index: 2500;
+  width: min(560px, calc(100vw - 32px));
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 16px 18px;
+  background: #fff;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--yellow);
+  border-radius: 13px;
+  box-shadow: 0 12px 30px rgba(25, 54, 43, 0.22);
+}
+.aviso-inactividad p { margin: 0; flex: 1; font-weight: 650; }
+.aviso-inactividad .btn { flex: 0 0 auto; }
+@media (max-width: 640px) {
+  .aviso-inactividad { flex-direction: column; align-items: stretch; bottom: 12px; }
+}

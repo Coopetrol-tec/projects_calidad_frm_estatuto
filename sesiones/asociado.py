@@ -10,7 +10,7 @@ import secrets
 import time
 from typing import Any
 
-from flask import flash, g, redirect, session, url_for
+from flask import flash, g, jsonify, redirect, request, session, url_for
 from werkzeug.wrappers import Response
 
 import bd
@@ -21,6 +21,24 @@ MIEMBRO_INACTIVIDAD = 30 * 60  # igual que la vida de la cookie
 MIEMBRO_DURACION_MAXIMA = 8 * 3600
 # Propuestas de la sesión que se recuerdan para el correo de confirmación.
 MAX_PROPUESTAS_EN_SESION = 100
+# Para el formulario de propuesta (fetch): si la sesión ya no existe, lo escrito sigue en pantalla.
+MENSAJE_SESION_VENCIDA = (
+    "Su sesión ya no está activa (se cierra tras 30 minutos sin actividad), así que lo que escribió no "
+    "se envió. Sigue en el formulario: cópielo, recargue la página, valide de nuevo sus datos y péguelo."
+)
+# La página cierra la sesión sola tras MIEMBRO_INACTIVIDAD sin uso (static/js/sesion.js).
+MENSAJE_CIERRE_INACTIVIDAD = (
+    "Su sesión se cerró porque la aplicación estuvo 30 minutos sin uso. Para continuar, valide de nuevo sus datos."
+)
+
+
+def es_peticion_asincrona() -> bool:
+    """El formulario de propuesta envía con fetch y espera JSON, no una página."""
+    return request.headers.get("X-Requested-With") == "XMLHttpRequest"
+
+
+def sesion_vencida_json(codigo: int) -> tuple[Response, int]:
+    return jsonify({"ok": False, "sesion_vencida": True, "errors": [MENSAJE_SESION_VENCIDA]}), codigo
 
 
 def iniciar_sesion_miembro(cedula: str) -> None:
@@ -94,6 +112,11 @@ def miembro_en_sesion() -> dict[str, Any]:
     if miembro is None:
         raise RuntimeError("Ruta del asociado sin exigir_miembro: no hay sesión.")
     return miembro
+
+
+def renovar_sesion_miembro(miembro: dict[str, Any]) -> None:
+    """La página informa que la persona la está usando: cuenta como actividad desde ahora."""
+    bd.execute("UPDATE member_sessions SET ultimo_uso = ? WHERE sid_hash = ?", (time.time(), miembro["sid_hash"]))
 
 
 def registrar_propuesta_en_sesion(miembro: dict[str, Any], proposal_id: int) -> None:

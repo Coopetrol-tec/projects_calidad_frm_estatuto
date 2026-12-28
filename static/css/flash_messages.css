@@ -35,7 +35,8 @@
   border-left-color: #049136;
 }
 
-.flash-layer .flash--warning {
+.flash-layer .flash--warning,
+.flash-layer .flash--sesion {
   border-left-color: #f4b728;
 }
 

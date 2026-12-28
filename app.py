@@ -54,12 +54,17 @@ from propuestas import servicio as servicio_propuestas
 from propuestas.panel import ESTADOS
 from propuestas.referencias import CAMPOS_REFERENCIA, clave_referencia, resolver_referencia
 from sesiones.asociado import (
+    MENSAJE_CIERRE_INACTIVIDAD,
+    MIEMBRO_INACTIVIDAD,
     cerrar_sesion_miembro,
+    es_peticion_asincrona,
     exigir_miembro,
     iniciar_sesion_miembro,
     miembro_actual,
     miembro_en_sesion,
     registrar_propuesta_en_sesion,
+    renovar_sesion_miembro,
+    sesion_vencida_json,
 )
 from sesiones.limites import (
     admin_correo_limiter,
@@ -171,8 +176,12 @@ def csrf_protect():
     # sin token no expone nada, así que se completa en lugar de mostrar un error.
     if request.endpoint in ("member_logout", "admin_logout"):
         cerrar_sesion_miembro()
-        flash("Su sesión ya había finalizado.", "success")
+        flash(*mensaje_al_salir("Su sesión ya había finalizado."))
         return redirect(url_for("admin_login" if request.endpoint == "admin_logout" else "index"))
+    audit_log.warning("Token de seguridad no válido ruta=%s ip=%s", request.endpoint, client_ip())
+    if es_peticion_asincrona():
+        # El token vive en la sesión: si falta, casi siempre es porque la sesión venció.
+        return sesion_vencida_json(400)
     return "Solicitud inválida: token de seguridad no válido.", 400
 
 
@@ -225,6 +234,7 @@ def inject_globals():
         "ROLES": ROLES,
         "ROL_ADMIN": ROL_ADMIN,
         "ESTADOS": ESTADOS,
+        "inactividad_miembro": MIEMBRO_INACTIVIDAD,
     }
 
 
@@ -634,6 +644,8 @@ def validate_member():
 
 @app.route("/propuesta", methods=["GET", "POST"])
 def proposal():
+    if request.method == "POST" and es_peticion_asincrona() and not miembro_actual():
+        return sesion_vencida_json(401)
     guard = member_guard()
     if guard:
         return guard
@@ -671,7 +683,7 @@ def proposal():
 def registrar_propuesta(miembro, nombre, structure, restrictions):
     """POST de /propuesta. Devuelve la respuesta (JSON si la pidió el navegador, o redirección a
     /gracias), o None para volver a mostrar el formulario con los errores en mensajes flash."""
-    is_ajax = request.headers.get("X-Requested-With") == "XMLHttpRequest"
+    is_ajax = es_peticion_asincrona()
     cedula = miembro["cedula"]
     if servicio_propuestas.cuota_diaria_alcanzada(
             repositorio_propuestas.contar_desde(cedula, date.today().isoformat())):
@@ -703,6 +715,18 @@ def registrar_propuesta(miembro, nombre, structure, restrictions):
     return redirect(url_for("thanks", proposal_id=proposal_id))
 
 
+@app.route("/sesion/activa", methods=["POST"])
+def member_keepalive():
+    """static/js/sesion.js la llama mientras la persona usa la página (como máximo una vez por minuto):
+    leer o escribir no llega al servidor hasta enviar, y la sesión vence a los 30 minutos sin
+    actividad. Renueva el último uso y la cookie; la duración máxima (8 horas) no cambia."""
+    miembro = miembro_actual()
+    if not miembro:
+        return sesion_vencida_json(401)
+    renovar_sesion_miembro(miembro)
+    return jsonify({"ok": True})
+
+
 @app.route("/gracias/<int:proposal_id>")
 def thanks(proposal_id):
     guard = member_guard()
@@ -721,10 +745,18 @@ def statute_pdf():
     return send_file(STATUTE_PDF, mimetype="application/pdf", conditional=True)
 
 
+def mensaje_al_salir(predeterminado: str) -> tuple[str, str]:
+    """La página envía motivo=inactividad cuando cierra la sesión sola (static/js/sesion.js). Ese
+    aviso no se oculta solo (categoría «sesion»): la persona lo ve al volver al equipo."""
+    if request.form.get("motivo") == "inactividad":
+        return MENSAJE_CIERRE_INACTIVIDAD, "sesion"
+    return predeterminado, "success"
+
+
 @app.route("/salir", methods=["POST"])
 def member_logout():
     cerrar_sesion_miembro()
-    flash("Sesión finalizada.", "success")
+    flash(*mensaje_al_salir("Sesión finalizada."))
     return redirect(url_for("index"))
 
 

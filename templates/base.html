@@ -53,7 +53,10 @@
 
       messages.forEach(function (message) {
         const closeButton = message.querySelector('.flash__close');
-        let timer = window.setTimeout(function () {
+        // El cierre de sesión por inactividad («sesion») se queda hasta que la persona lo cierra:
+        // se muestra cuando no hay nadie frente al equipo.
+        const persistente = message.classList.contains('flash--sesion');
+        let timer = persistente ? null : window.setTimeout(function () {
           closeFlash(message);
         }, 3800);
 
@@ -69,6 +72,7 @@
         });
 
         message.addEventListener('mouseleave', function () {
+          if (persistente) return;
           timer = window.setTimeout(function () {
             closeFlash(message);
           }, 1800);
