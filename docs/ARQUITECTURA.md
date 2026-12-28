@@ -67,7 +67,7 @@ Dentro de cada contenedor:
 | Fechas | `fechas.py` | Fecha actual en ISO 8601 con zona y formato para pantalla y Excel (filtro `fecha` de las plantillas) |
 | Propuestas | `propuestas/` | `referencias.py` (apartado del Estatuto y restricciones), `servicio.py` (validación del asociado), `panel.py` (búsqueda, paginación y decisiones de la Comisión), `exportacion.py` (Excel) y `repositorio.py` (consultas). Solo `repositorio.py` usa la base; ninguno usa Flask |
 | Migraciones | `migraciones.py` | Esquema versionado (`schema_migrations`), aplicado al arrancar en una transacción |
-| Notificaciones | `notificaciones.py` | Correos de confirmación y de acceso; reintentos en segundo plano |
+| Notificaciones | `notificaciones.py` | Correos de confirmación (sección `EMAIL_*`) y de acceso al panel (`MAIL_*`, o `EMAIL_*` si no está); reintentos en segundo plano |
 | Procesamiento del Estatuto | `utils/statute_parser.py` | Del PDF a la estructura (capítulo, artículo, parágrafo, numeral, literal) y las zonas de clic |
 | Contraseñas comunes | `utils/claves_comunes.py` | Rechazo de contraseñas comunes con una lista local |
 | Interfaz | `templates/`, `static/js/` | Visor del Estatuto, formulario de propuesta y panel |

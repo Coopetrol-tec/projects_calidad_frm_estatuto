@@ -102,8 +102,11 @@ def enviar_enlace_clave(user: dict[str, Any], motivo: str, instancia: str) -> st
     instancia es cómo se nombra a quienes participan («Asociados» o «Empleados»). Devuelve "" si
     el envío quedó en curso, o el motivo por el que no se pudo enviar.
     """
-    if not notificaciones.correo_configurado():
-        return "el envío de correo no está configurado en este servidor (EMAIL_HOST / DEFAULT_FROM_EMAIL)"
+    if not notificaciones.correo_configurado("usuarios"):
+        return (
+            "el envío de correo no está configurado en este servidor "
+            "(MAIL_HOST / MAIL_FROM_ADDRESS, o EMAIL_HOST / DEFAULT_FROM_EMAIL)"
+        )
     if not url_publica_valida(current_app.config["PUBLIC_URL"]):
         return "falta PUBLIC_URL en la configuración del servidor"
     token = emitir_token_clave(user["id"], motivo)
@@ -116,6 +119,9 @@ def enviar_enlace_clave(user: dict[str, Any], motivo: str, instancia: str) -> st
         instancia=instancia,
         horas_vigencia=int(TOKEN_VIGENCIA.total_seconds() // 3600),
     )
-    notificaciones.enviar_en_segundo_plano(mensaje, _registrar_envio_acceso(user["id"], motivo))
-    audit_log.info("Enlace de acceso emitido usuario=%s motivo=%s", user["id"], motivo)
+    notificaciones.enviar_en_segundo_plano(mensaje, _registrar_envio_acceso(user["id"], motivo), canal="usuarios")
+    audit_log.info(
+        "Enlace de acceso emitido usuario=%s motivo=%s seccion=%s_*",
+        user["id"], motivo, notificaciones.configuracion("usuarios")["seccion"],
+    )
     return ""

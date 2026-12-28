@@ -81,9 +81,11 @@ def test_sin_correo_o_sin_public_url_no_se_emite_el_enlace(app, db, monkeypatch)
     uid = usuario_panel(app, "sin-envio@pruebas.coop")
     usuario = {"id": uid, "nombre": "Sin envío", "correo": "sin-envio@pruebas.coop"}
     with app.app.test_request_context():
-        monkeypatch.setattr(notificaciones, "correo_configurado", lambda: False)
+        canales = []
+        monkeypatch.setattr(notificaciones, "correo_configurado", lambda canal: canales.append(canal) or False)
         assert "no está configurado" in enviar_enlace_clave(usuario, "activacion", "Asociados")
-        monkeypatch.setattr(notificaciones, "correo_configurado", lambda: True)
+        assert canales == ["usuarios"]  # el enlace de acceso usa el canal de cuentas del panel
+        monkeypatch.setattr(notificaciones, "correo_configurado", lambda canal: True)
         monkeypatch.setitem(app.app.config, "PUBLIC_URL", "")
         assert "falta PUBLIC_URL" in enviar_enlace_clave(usuario, "activacion", "Asociados")
     assert db.execute("SELECT COUNT(*) FROM admin_password_tokens WHERE user_id = ?", (uid,)).fetchone()[0] == 0

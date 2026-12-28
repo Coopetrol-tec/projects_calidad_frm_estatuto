@@ -101,6 +101,7 @@ load_dotenv(BASE_DIR / ".env")
 # Configuración del entorno (configuracion/entorno.py). En producción (contenedores Docker), una
 # configuración insegura impide arrancar.
 ENTORNO = leer_entorno(os.environ, INSTANCE_DIR)
+notificaciones.validar_configuracion()
 SQLITE_PATH = ENTORNO.sqlite_path
 USE_POSTGRES = ENTORNO.usa_postgres
 TEXTOS = ENTORNO.textos
@@ -112,6 +113,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 
 APP_VERSION = version_desplegada(BASE_DIR / "VERSION")
 audit_log.info("Iniciando aplicación versión=%s", APP_VERSION)
+audit_log.info("Correo %s", notificaciones.resumen_configuracion())
 
 # Detrás de un proxy inverso (Tomcat en producción) se respetan X-Forwarded-For/Proto/Host/Port.
 if ENTORNO.detras_de_proxy:
@@ -1124,7 +1126,7 @@ def admin_users():
         return guard
     return render_template(
         "admin_users.html", usuarios=repositorio_acceso.listar_usuarios(),
-        correo_configurado=notificaciones.correo_configurado(), volver_a="resumen",
+        correo_configurado=notificaciones.correo_configurado("usuarios"), volver_a="resumen",
     )
 
 

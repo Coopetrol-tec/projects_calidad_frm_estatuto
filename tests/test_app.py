@@ -159,6 +159,18 @@ def test_finalizar_envia_un_correo_consolidado(app, base, referencia, buzon, db)
         assert "member_sid" not in s
 
 
+def test_con_seccion_mail_la_confirmacion_sigue_por_email(app, base, referencia, buzon, seccion_usuarios, db):
+    antes, antes_usuarios = len(buzon.mensajes), len(seccion_usuarios.mensajes)
+    c = nuevo_cliente(app)
+    ingresar(c, "111", "2015-06-15")
+    proponer(c, referencia)
+    c.post("/finalizar", data={"_csrf_token": CSRF})
+    assert esperar(lambda: len(buzon.mensajes) == antes + 1)
+    assert buzon.mensajes[-1].mail_from == "no-responder@coopetrol.coop"
+    assert esperar(lambda: ultima_notificacion(db)[0] == "enviado")
+    assert len(seccion_usuarios.mensajes) == antes_usuarios
+
+
 def test_doble_clic_no_duplica(app, base, referencia, buzon):
     c = nuevo_cliente(app)
     ingresar(c, "111", "2015-06-15")

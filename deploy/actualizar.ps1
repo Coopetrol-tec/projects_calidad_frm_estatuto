@@ -177,14 +177,31 @@ if ($usaPostgres) {
         Fallar "DATABASE_URL debe usar la IP del host en la red nat de Docker (ipconfig: adaptador vEthernet (nat)); los contenedores Windows no resuelven host.docker.internal."
     }
 }
-if (-not (Valor "EMAIL_HOST") -or -not (Valor "DEFAULT_FROM_EMAIL")) {
-    Aviso "$EnvFile no tiene EMAIL_HOST / DEFAULT_FROM_EMAIL: no se enviarán correos al finalizar el registro."
-} else {
-    $smtpPuerto = if (Valor "EMAIL_PORT") { [int](Valor "EMAIL_PORT") } else { 587 }
+# Correo en dos secciones: EMAIL_* (notificaciones de la aplicación) y MAIL_* (cuentas del panel:
+# enlaces para crear o restablecer la contraseña). Sin MAIL_HOST, las cuentas usan EMAIL_*.
+function ProbarSmtp($servidor, $puerto, $seccion) {
+    if ($puerto -notmatch '^\d+$') { Fallar "El puerto de $seccion debe ser un número entero." }
     $previo = $ErrorActionPreference; $ErrorActionPreference = "Continue"
-    $smtpOk = Test-NetConnection -ComputerName (Valor "EMAIL_HOST") -Port $smtpPuerto -InformationLevel Quiet -WarningAction SilentlyContinue
+    $ok = Test-NetConnection -ComputerName $servidor -Port ([int]$puerto) -InformationLevel Quiet -WarningAction SilentlyContinue
     $ErrorActionPreference = $previo
-    if (-not $smtpOk) { Aviso "El servidor no alcanza el SMTP en el puerto $smtpPuerto; los correos quedarán con estado 'error'." }
+    if (-not $ok) { Aviso "El servidor no alcanza el SMTP de $seccion ($servidor, puerto $puerto); esos correos quedarán con estado 'error'." }
+}
+$hayMail = [bool](Valor "MAIL_HOST")
+if (-not (Valor "EMAIL_HOST") -or -not (Valor "DEFAULT_FROM_EMAIL")) {
+    $tambien = if ($hayMail) { "" } else { " ni los enlaces de acceso al panel" }
+    Aviso "$EnvFile no tiene EMAIL_HOST / DEFAULT_FROM_EMAIL: no se enviarán correos al finalizar el registro$tambien."
+} else {
+    $smtpPuerto = if (Valor "EMAIL_PORT") { Valor "EMAIL_PORT" } else { "587" }
+    ProbarSmtp (Valor "EMAIL_HOST") $smtpPuerto "EMAIL_*"
+}
+if ($hayMail) {
+    # El resto de la sección (MAIL_MAILER, MAIL_ENCRYPTION, remitente) lo valida la aplicación al
+    # arrancar, en la prueba del paso 4.
+    $mailPuerto = if (Valor "MAIL_PORT") { Valor "MAIL_PORT" } elseif ((Valor "MAIL_ENCRYPTION") -eq "ssl") { "465" } else { "587" }
+    ProbarSmtp (Valor "MAIL_HOST") $mailPuerto "MAIL_*"
+    Info "Enlaces de acceso al panel: sección MAIL_* ($(Valor 'MAIL_HOST'))."
+} else {
+    Info "Enlaces de acceso al panel: sección EMAIL_* (MAIL_HOST vacío)."
 }
 
 $previa = Leer $ActualFile

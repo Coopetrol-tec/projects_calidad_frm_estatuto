@@ -339,6 +339,22 @@ def test_reenviar_enlace(app, admin, buzon):
     assert buzon.mensajes[-1].rcpt_tos == ["reenvio@pruebas.coop"]
 
 
+def test_con_seccion_mail_el_enlace_sale_por_ese_servidor(app, admin, buzon, seccion_usuarios):
+    otro = usuario_panel(app, "seccion-mail@pruebas.coop", clave=None)
+    antes, antes_aplicacion = len(seccion_usuarios.mensajes), len(buzon.mensajes)
+    r = admin.post(f"/admin/usuarios/{otro}/enlace", data={"_csrf_token": CSRF}, follow_redirects=True)
+    assert "un enlace nuevo" in r.get_data(as_text=True)
+    assert esperar(lambda: len(seccion_usuarios.mensajes) == antes + 1)
+    sobre = seccion_usuarios.mensajes[-1]
+    assert sobre.rcpt_tos == ["seccion-mail@pruebas.coop"] and sobre.mail_from == "cuentas@pruebas.coop"
+    msg = ultimo_correo(seccion_usuarios)
+    assert msg["From"] == "COOPETROL Estatutos <cuentas@pruebas.coop>"
+    assert "Cree su contraseña" in msg["Subject"]
+    assert "@pruebas.coop>" in msg["Message-ID"]
+    time.sleep(0.3)
+    assert len(buzon.mensajes) == antes_aplicacion  # nada por el servidor de la aplicación
+
+
 def test_comando_de_emergencia_restablece_un_administrador(app, db):
     usuario_panel(app, "emergencia@pruebas.coop", rol="comision", activo=False)
     resultado = app.app.test_cli_runner().invoke(

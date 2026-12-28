@@ -179,11 +179,22 @@ panel quedan además en la tabla `admin_audit` de cada base, que no admite cambi
 
 ### Correo
 
-Las variables `EMAIL_*` y `DEFAULT_FROM_EMAIL` (ver `.env*.example`) habilitan el correo de
-confirmación al finalizar el registro y los enlaces de acceso al panel. Con usuario y contraseña
-SMTP se exige `EMAIL_USE_TLS=true` (puerto 587) o `EMAIL_USE_SSL=true` (465): sin TLS no se envía.
-El servidor debe poder salir al SMTP. El envío se hace en segundo plano con reintentos y cada intento
-queda en la tabla `notifications`; un fallo de correo nunca impide finalizar el registro.
+El correo tiene dos secciones en el `.env` (ver `.env*.example`):
+
+| Sección | Variables | Correos |
+|---|---|---|
+| Notificaciones de la aplicación | `EMAIL_*` y `DEFAULT_FROM_EMAIL` | Confirmación al finalizar el registro (y su reintento) |
+| Notificaciones de usuarios | `MAIL_*` | Enlaces para crear o restablecer la contraseña del panel |
+
+Si `MAIL_HOST` está vacío, los enlaces de acceso usan la sección `EMAIL_*`. Con usuario y contraseña
+SMTP se exige cifrado: `EMAIL_USE_TLS=true` (puerto 587) o `EMAIL_USE_SSL=true` (465), y
+`MAIL_ENCRYPTION=tls` o `ssl`; sin él no se envía. Si `MAIL_HOST` está definido pero la sección no se
+puede usar, la aplicación no arranca y el mensaje nombra la variable. El servidor debe poder salir a
+los dos SMTP; `actualizar.ps1` lo comprueba. Al arrancar, el registro del contenedor indica qué
+sección y servidor usa cada tipo de correo. El envío se hace en segundo plano con reintentos; las
+confirmaciones quedan en la tabla `notifications` y un fallo de correo nunca impide finalizar el
+registro. Las variables se leen al crear el contenedor: tras cambiarlas, vuelva a desplegar (un
+`docker restart` no basta).
 
 ### Usuarios del panel
 

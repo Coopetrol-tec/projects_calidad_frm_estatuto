@@ -144,6 +144,11 @@ desplegar() {
     if ! grep -qE '^EMAIL_HOST=.+' .env.qa; then
         echo "AVISO: .env.qa no tiene EMAIL_HOST; las notificaciones quedarán como 'deshabilitado'."
     fi
+    if grep -qE '^MAIL_HOST=.+' .env.qa; then
+        info "Enlaces de acceso al panel: sección MAIL_*."
+    else
+        info "Enlaces de acceso al panel: sección EMAIL_* (MAIL_HOST vacío)."
+    fi
 
     info "Iniciando versión $nueva"
     levantar "$nueva"
