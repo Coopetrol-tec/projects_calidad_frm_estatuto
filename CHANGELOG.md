@@ -25,6 +25,20 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
   contraseña), y cada enlace de acceso emitido indica la sección. `actualizar.ps1` prueba la conexión
   con los dos servidores.
 
+**Sesión del asociado o empleado**
+
+- La sesión ya no vence mientras la persona usa la página: escribir, hacer clic, desplazarse o mover
+  el mouse cuenta como uso, y la página se lo informa al servidor como máximo una vez por minuto
+  (`static/js/sesion.js`, ruta `/sesion/activa`). Antes, redactar una propuesta por más de 30 minutos
+  hacía que el envío fallara con «No fue posible registrar la recomendación», porque escribir no llega
+  al servidor hasta enviar.
+- Tras 30 minutos sin uso, la página cierra la sesión sola y vuelve al inicio con un aviso que no se
+  oculta solo. Dos minutos antes muestra «Por inactividad, su sesión se cerrará en menos de 2
+  minutos» con el botón «Seguir en la aplicación».
+- Si la sesión ya no existe en el servidor (por ejemplo, por la duración máxima de 8 horas), el
+  formulario lo explica y conserva lo escrito para que la persona lo copie, en lugar del mensaje
+  genérico. Un token de seguridad inválido queda en el registro con la ruta y la IP.
+
 ## 1.6.1 — 2026-12-24
 
 **Al desplegar:**

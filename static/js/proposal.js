@@ -37,6 +37,10 @@
     referencia_texto: document.getElementById('referencia_texto')
   };
 
+  // Si la sesión ya no existe en el servidor (sesion.js lo detecta, o lo responde el envío), se
+  // explica en el formulario y lo escrito se conserva para que la persona lo copie.
+  let sessionExpiredMessages = null;
+
   let selectedItem = null;
   let lastFocusedElement = null;
 
@@ -103,6 +107,7 @@
     successState.hidden = true;
     proposalErrors.hidden = true;
     proposalErrors.innerHTML = '';
+    if (sessionExpiredMessages) showFormErrors(sessionExpiredMessages);
     modal.classList.add('is-open');
     modal.setAttribute('aria-hidden', 'false');
     document.body.classList.add('modal-open');
@@ -354,6 +359,20 @@
     proposalErrors.hidden = false;
   }
 
+  function noteSessionExpired(messages) {
+    sessionExpiredMessages = Array.isArray(messages) ? messages : null;
+    showFormErrors(sessionExpiredMessages);
+  }
+
+  // Con el formulario abierto puede haber texto sin enviar: se conserva en pantalla en lugar de
+  // volver al inicio (sesion.js vuelve al inicio si nadie atiende el evento).
+  document.addEventListener('sesion-asociado-vencida', event => {
+    if (modal && modal.classList.contains('is-open') && !formState.hidden) {
+      event.preventDefault();
+      noteSessionExpired(event.detail);
+    }
+  });
+
   function escapeHtml(value) {
     return String(value || '')
       .replace(/&/g, '&amp;')
@@ -454,6 +473,10 @@
           payload = await response.json();
         } catch (_) {
           payload = null;
+        }
+        if (payload && payload.sesion_vencida) {
+          noteSessionExpired(payload.errors);
+          return;
         }
 
         if (!response.ok || !payload || !payload.ok) {
