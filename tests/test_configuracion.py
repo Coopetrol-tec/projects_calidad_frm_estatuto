@@ -108,6 +108,44 @@ def test_validacion_de_los_ajustes_del_panel():
     assert ajustes.con_valores_iniciales({}) == ajustes.DEFAULT_SETTINGS
 
 
+@pytest.mark.parametrize("guardado, esperado", [
+    ("50", 50), (" 7 ", 7), ("1", 1), ("1000", 1000),
+    # Valores que el panel no deja guardar: se usa el inicial, nunca "sin límite".
+    ("0", 30), ("1001", 30), ("-5", 30), ("abc", 30), ("", 30), (None, 30), ("３０", 30), ("2.5", 30),
+])
+def test_cuota_diaria_vigente(guardado, esperado):
+    assert ajustes.cuota_diaria({"max_propuestas_dia": guardado}) == esperado
+
+
+def test_cuota_diaria_sin_ajuste_guardado_es_la_inicial():
+    assert ajustes.cuota_diaria({}) == ajustes.CUOTA_DIARIA_INICIAL == 30
+    assert ajustes.DEFAULT_SETTINGS["max_propuestas_dia"] == "30"
+
+
+@pytest.mark.parametrize("enviado, guardado", [("100", "100"), (" 050 ", "50"), ("1", "1"), ("1000", "1000")])
+def test_validacion_del_maximo_diario(enviado, guardado):
+    assert ajustes.validar_ajustes({"max_propuestas_dia": enviado}) == ({"max_propuestas_dia": guardado}, None)
+
+
+@pytest.mark.parametrize("enviado", ["0", "1001", "-5", "abc", "2.5", "３０", "1e3", "99999", "1" * 50])
+def test_maximo_diario_invalido_se_rechaza(enviado):
+    assert ajustes.validar_ajustes({"max_propuestas_dia": enviado, "statute_title": "Otro"}) == (
+        {}, "El máximo de propuestas por persona y día debe ser un número entero entre 1 y 1000.")
+
+
+def test_maximo_diario_vacio_no_cambia():
+    assert ajustes.validar_ajustes({"max_propuestas_dia": "  ", "statute_title": "Otro"}) == (
+        {"statute_title": "Otro"}, None)
+
+
+def test_detalle_de_los_cambios_para_la_auditoria():
+    anteriores = {"statute_title": "Estatuto", "max_propuestas_dia": "30"}
+    assert ajustes.describir_cambios({"max_propuestas_dia": "100", "statute_title": "Otro"}, anteriores) == (
+        "campos=max_propuestas_dia (30 -> 100),statute_title")
+    assert ajustes.describir_cambios({"max_propuestas_dia": "30"}, anteriores) == "campos=ninguno"
+    assert ajustes.describir_cambios({"statute_title": "Otro"}, anteriores) == "campos=statute_title"
+
+
 def test_los_ajustes_se_guardan_juntos_o_ninguno(app, monkeypatch):
     original = bd.ejecutar_en
     llamadas = []

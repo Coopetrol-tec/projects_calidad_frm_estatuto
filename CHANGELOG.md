@@ -4,6 +4,23 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 `coopetrol/estatutos:X.Y.Z`. Para volver a una versión anterior ver
 "Volver a una versión anterior" en `DESPLIEGUE_DOCKER.md`.
 
+## 1.6.4 — 2026-12-28
+
+**Al desplegar:**
+- Sin cambios en las variables del `.env` ni en los `.war` de Tomcat, y sin migración: al arrancar se
+  crea el ajuste nuevo con el valor de antes (30). Volver a 1.6.3 con `-Revertir` sigue funcionando
+  (vuelve a aplicar 30 fijo).
+
+Máximo de propuestas por persona y día:
+
+- El Administrador lo cambia en **Configuración** (campo «Máximo de propuestas por persona y día»),
+  entre 1 y 1000. Aplica de inmediato, sin desplegar: quien llegó al máximo puede seguir registrando
+  en cuanto se sube.
+- Cada instancia (asociados y empleados) tiene su propio valor. El inicial sigue siendo 30.
+- El cambio queda en la pista de auditoría con el valor anterior y el nuevo, por ejemplo
+  `campos=max_propuestas_dia (30 -> 100)`.
+- El resumen del panel muestra el máximo vigente. Con un máximo de 1, el aviso dice «1 propuesta».
+
 ## 1.6.3 — 2026-12-28
 
 **Al desplegar:**

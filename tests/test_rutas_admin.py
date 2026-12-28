@@ -261,6 +261,34 @@ def test_configuracion_invalida_se_rechaza(admin, db, campo, valor, error):
     assert dict(db.execute("SELECT key, value FROM settings").fetchall()) == antes
 
 
+def test_el_panel_muestra_y_guarda_el_maximo_diario(admin, db):
+    panel = admin.get("/admin/dashboard").get_data(as_text=True)
+    assert 'name="max_propuestas_dia" value="30" min="1" max="1000"' in panel
+    assert "máximo de 30 propuestas por persona y día" in panel
+    try:
+        r = admin.post("/admin/configuracion", data={"_csrf_token": CSRF, "max_propuestas_dia": "120"},
+                       follow_redirects=True)
+        html = r.get_data(as_text=True)
+        assert "Configuración guardada." in html and 'name="max_propuestas_dia" value="120"' in html
+        assert db.execute("SELECT value FROM settings WHERE key = 'max_propuestas_dia'").fetchone()[0] == "120"
+    finally:
+        db.execute("UPDATE settings SET value = '30' WHERE key = 'max_propuestas_dia'")
+        db.commit()
+
+
+@pytest.mark.parametrize("valor", ["0", "1001", "abc"])
+def test_maximo_diario_invalido_no_se_guarda(admin, db, valor):
+    r = admin.post("/admin/configuracion", data={"_csrf_token": CSRF, "max_propuestas_dia": valor},
+                   follow_redirects=True)
+    assert "debe ser un número entero entre 1 y 1000" in r.get_data(as_text=True)
+    assert db.execute("SELECT value FROM settings WHERE key = 'max_propuestas_dia'").fetchone()[0] == "30"
+
+
+def test_la_comision_no_cambia_el_maximo_diario(comision, db):
+    comision.post("/admin/configuracion", data={"_csrf_token": CSRF, "max_propuestas_dia": "999"})
+    assert db.execute("SELECT value FROM settings WHERE key = 'max_propuestas_dia'").fetchone()[0] == "30"
+
+
 # --- RF-03 y RF-09 ---------------------------------------------------------------
 
 def test_rf02_sin_autorizacion_de_datos_no_ingresa(app, base, db):
