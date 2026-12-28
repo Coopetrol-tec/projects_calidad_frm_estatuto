@@ -4,7 +4,7 @@ Cada versión desplegada corresponde a un tag de git (`vX.Y.Z`) y a una imagen D
 `coopetrol/estatutos:X.Y.Z`. Para volver a una versión anterior ver
 "Volver a una versión anterior" en `DESPLIEGUE_DOCKER.md`.
 
-## Sin publicar
+## 1.6.2 — 2026-12-28
 
 **Al desplegar:**
 - Sin cambios en la base de datos ni en los `.war` de Tomcat.
